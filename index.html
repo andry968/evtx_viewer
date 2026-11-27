@@ -97,18 +97,24 @@
     text-overflow: ellipsis;
   }
   #titlebar .upload-btn {
-    background: transparent;
-    color: var(--text-dim);
-    border: 1px solid var(--border2);
+    background: linear-gradient(180deg, #9cc3bb 0%, var(--accent) 55%, #6c948d 100%);
+    color: #10160f;
+    border: 1px solid var(--accent);
     border-radius: 4px;
-    padding: 5px 12px;
+    padding: 5px 13px;
     font-size: 11.5px;
     cursor: pointer;
-    font-weight: 500;
-    transition: color .15s, border-color .15s, background .15s;
+    font-weight: 600;
+    letter-spacing: .2px;
+    transition: filter .15s, box-shadow .15s;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 2px 10px rgba(127,167,160,.18);
   }
-  #titlebar .upload-btn:hover { border-color: var(--accent); color: var(--accent); }
+  #titlebar .upload-btn:hover {
+    filter: brightness(1.08);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.34), 0 3px 14px rgba(127,167,160,.34);
+  }
+  #titlebar .upload-btn:active { filter: brightness(.94); }
 
   /* SUMMARY STRIP */
   #summary-bar {
@@ -151,23 +157,6 @@
   .stat.err  .stat-val { color: var(--err); }
   .stat.warn .stat-val { color: var(--warn); }
   .stat.info .stat-val { color: var(--info); }
-  .sessions-btn {
-    margin-left: auto;
-    align-self: center;
-    flex-shrink: 0;
-    background: transparent;
-    border: 1px solid var(--border2);
-    border-radius: 4px;
-    color: var(--text-dim);
-    font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: .3px;
-    padding: 4px 10px;
-    cursor: pointer;
-    transition: color .12s, border-color .12s;
-  }
-  .sessions-btn:hover { color: var(--accent); border-color: var(--accent); }
 
   /* MAIN LAYOUT */
   #main { flex: 1; display: flex; overflow: hidden; }
@@ -363,7 +352,7 @@
   .export-btn:hover { border-color: var(--accent); color: var(--accent); }
 
   /* column picker */
-  #col-menu-wrap { position: relative; }
+  #col-menu-wrap, #tl-menu-wrap { position: relative; }
   .col-menu {
     position: absolute;
     right: 0;
@@ -388,6 +377,36 @@
   }
   .col-menu label:hover { color: var(--text); }
   .col-menu input { accent-color: var(--accent); width: 13px; height: 13px; cursor: pointer; }
+  .export-btn.muted { color: var(--text-head); border-style: dashed; }
+
+  /* compact time-range indicator shown when the volume graph is hidden */
+  #range-bar {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  #range-bar .range-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  #range-bar .range-reset {
+    background: transparent;
+    border: 1px solid var(--border2);
+    border-radius: 3px;
+    color: var(--text-dim);
+    font-size: 10px;
+    padding: 2px 7px;
+    cursor: pointer;
+    transition: color .12s, border-color .12s;
+  }
+  #range-bar .range-reset:hover { color: var(--accent); border-color: var(--accent); }
 
   /* QUERY SUGGESTIONS */
   .query-suggest {
@@ -1133,8 +1152,6 @@
     <span class="stat-val" id="sv-errors">0</span>
     <span class="stat-label">Parse errors</span>
   </div>
-  <button type="button" id="sessions-btn" class="sessions-btn" onclick="openLogonSessions()"
-          title="Pair 4624 logons with 4634 logoffs">Logon Sessions</button>
 </div>
 
 <!-- Logon sessions overlay -->
@@ -1203,6 +1220,14 @@
         <div id="query-suggest" class="query-suggest" style="display:none"></div>
       </div>
       <span class="toolbar-info" id="tb-count">— events</span>
+      <div id="tl-menu-wrap">
+        <button class="export-btn" id="tl-btn" onclick="toggleVolumeMenu(event)"
+                aria-haspopup="true" aria-expanded="false"
+                title="Show or hide the event volume graph">Volume Graph ▾</button>
+        <div class="col-menu" id="tl-menu" style="display:none">
+          <label><input type="checkbox" id="tl-toggle" checked> Show volume graph</label>
+        </div>
+      </div>
       <div id="col-menu-wrap">
         <button class="export-btn" id="col-btn" onclick="toggleColumnMenu(event)"
                 aria-haspopup="true" aria-expanded="false">Columns ▾</button>
@@ -1211,7 +1236,15 @@
           <label><input type="checkbox" data-col-toggle="channel" checked> Channel</label>
         </div>
       </div>
+      <button type="button" id="sessions-btn" class="export-btn" onclick="openLogonSessions()"
+              title="Pair 4624 logons with 4634 logoffs">Logon Sessions</button>
       <button class="export-btn" onclick="exportCSV()">Export CSV</button>
+    </div>
+
+    <!-- Compact range indicator (volume graph hidden) -->
+    <div id="range-bar">
+      <span class="range-label" id="range-bar-label"></span>
+      <button type="button" class="range-reset" onclick="clearTimeRange()">Reset range</button>
     </div>
 
     <!-- Active query filters -->
@@ -1545,15 +1578,13 @@ function fmtTs(epoch) {
 
 function renderTimeline(tl) {
   state.timeline = tl || null;
-  const panel = document.getElementById('timeline-panel');
   const bars = document.getElementById('tl-bars');
   bars.innerHTML = '';
 
   if (!tl || !tl.buckets || !tl.buckets.length) {
-    panel.style.display = 'none';
+    applyVolumeVisibility();
     return;
   }
-  panel.style.display = '';
 
   const max = Math.max(...tl.buckets.map(b => b.total), 1);
   tl.buckets.forEach(b => {
@@ -1581,6 +1612,7 @@ function renderTimeline(tl) {
     bars.appendChild(col);
   });
 
+  applyVolumeVisibility();
   hideHover();
 }
 
@@ -1602,6 +1634,7 @@ function updateTimeRangeUI() {
     resetEl.style.display = 'none';
     tlSelection.style.display = 'none';
   }
+  syncRangeBar();
 }
 
 function resetTimeRangeUI() {
@@ -2524,6 +2557,57 @@ function exportCSV() {
   window.location.href = `/export/${state.sessionId}?${params.toString()}`;
 }
 
+// VOLUME GRAPH visibility
+const TL_VIS_KEY = 'evtxVolumeVisible';
+let volumeVisible = true;
+
+function loadVolumePref() {
+  try {
+    const saved = localStorage.getItem(TL_VIS_KEY);
+    if (saved !== null) volumeVisible = saved === '1';
+  } catch (e) { /* ignore malformed prefs */ }
+  const cb = document.getElementById('tl-toggle');
+  if (cb) cb.checked = volumeVisible;
+}
+
+function applyVolumeVisibility() {
+  const panel = document.getElementById('timeline-panel');
+  const hasData = !!(state.timeline && state.timeline.buckets && state.timeline.buckets.length);
+  panel.style.display = (volumeVisible && hasData) ? '' : 'none';
+
+  const btn = document.getElementById('tl-btn');
+  if (btn) btn.classList.toggle('muted', !volumeVisible);
+
+  syncRangeBar();
+}
+
+// When the graph is hidden an active time range has nowhere to show its
+// "Reset range" control, so surface a compact strip instead.
+function syncRangeBar() {
+  const bar = document.getElementById('range-bar');
+  const label = document.getElementById('range-bar-label');
+  if (!bar) return;
+  const active = !volumeVisible &&
+    state.timeFrom != null && state.timeTo != null;
+  if (!active) { bar.style.display = 'none'; return; }
+  label.textContent = `${fmtTs(state.timeFrom)} → ${fmtTs(state.timeTo)}`;
+  bar.style.display = 'flex';
+}
+
+function toggleVolumeMenu(e) {
+  e.stopPropagation();
+  const menu = document.getElementById('tl-menu');
+  const open = menu.style.display !== 'block';
+  menu.style.display = open ? 'block' : 'none';
+  document.getElementById('tl-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+document.getElementById('tl-toggle').addEventListener('change', ev => {
+  volumeVisible = ev.target.checked;
+  try { localStorage.setItem(TL_VIS_KEY, volumeVisible ? '1' : '0'); } catch (e) { /* ignore */ }
+  applyVolumeVisibility();
+});
+
 // COLUMNS
 const COL_PREFS_KEY = 'evtxColumns';
 let visibleColumns = { computer: true, channel: true };
@@ -2571,11 +2655,20 @@ document.addEventListener('click', e => {
       document.getElementById('col-btn').setAttribute('aria-expanded', 'false');
     }
   }
+  if (!e.target.closest('#tl-menu-wrap')) {
+    const menu = document.getElementById('tl-menu');
+    if (menu) {
+      menu.style.display = 'none';
+      document.getElementById('tl-btn').setAttribute('aria-expanded', 'false');
+    }
+  }
 });
 
 // INIT
 loadColumnPrefs();
 applyColumnVisibility();
+loadVolumePref();
+applyVolumeVisibility();
 updateSortIndicators();
 document.getElementById('upload-overlay').style.display = 'flex';
 </script>
