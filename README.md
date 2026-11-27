@@ -59,6 +59,7 @@ It is designed for **local analysis**: blue-team triage, DFIR work, CTF/Sherlock
 ### Timeline and time-range filtering
 
 - **Event volume histogram** above the table, stacked by severity.
+- **Hide it when you don't need it** — the **Volume Graph** menu in the toolbar shows or hides the histogram; the choice is remembered. Hiding it gives the table more room, and an active time range stays visible as a compact **Time range** strip with its own *Reset range* button.
 - **Hover readout** — move the pointer over the histogram to see that bucket's UTC time range and its event counts (total, Critical, Error, Warning, Information/Verbose).
 - **Brush to filter** — drag across the timeline to select a time range; the table updates immediately. The brush disables native text/image dragging, so a drag on the chart only ever selects time.
 - **Reset range** button to return to the full log.
@@ -80,7 +81,7 @@ It is designed for **local analysis**: blue-team triage, DFIR work, CTF/Sherlock
 - **General tab** — normalized fields (Event ID, level, time, source, channel, computer, task, record ID, message) plus a structured EventData table.
 - **Pivot buttons** — filter straight from a detail value: Event ID, Source, Channel, Computer, `user` (Target/SubjectUserName), `ip` (IpAddress and friends), and `±5m` / `±30m` time windows around the event.
 - **Details (XML) tab** — the original event XML with syntax highlighting.
-- **Logon Sessions overlay** — the **Logon Sessions** button on the right of the summary strip pairs 4624 logons with their 4634 logoff by logon ID, showing user, logon type, computer, IP, logon/logoff time, and session length; unpaired (still open) logons are counted. Click a row to filter by that user.
+- **Logon Sessions overlay** — the **Logon Sessions** button in the toolbar (between **Columns** and **Export CSV**) pairs 4624 logons with their 4634 logoff by logon ID, showing user, logon type, computer, IP, logon/logoff time, and session length; unpaired (still open) logons are counted. Click a row to filter by that user.
 - **UTC everywhere** — the table, timeline range labels, and detail panel all show UTC timestamps, so times match across views and exports.
 - **Server-side sorting** on Level and Date/Time across the whole filtered result set. Click the header again to reverse the direction.
 - **Optional columns** — show or hide Computer and Channel from the **Columns** menu; the choice is remembered.
@@ -158,11 +159,11 @@ Use any combination of:
 - Sidebar level checkboxes, Event ID, Source, Notable-only
 - Top Sources / Top Event IDs bars
 
-The event count in the toolbar always reflects the current result set.
+The event count in the toolbar always reflects the current result set. Prefer more table space? Hide the histogram from the **Volume Graph** menu.
 
 ### 4. Inspect an event
 
-Click a row to open it in the detail panel and switch between **General** and **Details (XML)**. **Logon Sessions** opens from the button at the right end of the summary strip (close with `Esc`, the × button, or a click outside).
+Click a row to open it in the detail panel and switch between **General** and **Details (XML)**. **Logon Sessions** opens from the toolbar (between **Columns** and **Export CSV**; close with `Esc`, the × button, or a click outside).
 
 Click a pivot button next to a field (Event ID, Source, Channel, Computer, user, IP) to add that value as a filter, or `±5m` / `±30m` to narrow to a window around the event.
 
@@ -264,6 +265,7 @@ user:administrator ip:10.0.0.
 | Notable events only | Restrict to the built-in security Event ID list |
 | Search box | Query syntax + free-text search |
 | Timeline brush | Restrict to a time window |
+| Volume Graph menu | Show or hide the event volume histogram (remembered) |
 | Top Sources bar | Filter by provider |
 | Top Event IDs bar | Filter by Event ID |
 | Reset range | Clear the timeline time range |
@@ -281,7 +283,7 @@ The sidebar filters, query filters, time range, and notable toggle combine with 
 
 **General** shows normalized event fields and an EventData key/value table, with pivot buttons on filterable values and `±5m` / `±30m` time-window shortcuts.
 **Details (XML)** shows the raw record with tag, attribute, and value highlighting.
-**Logon Sessions** opens from the button on the right of the summary strip and pairs 4624 logons with 4634 logoffs by logon ID. It reports paired and still-open counts, and each row can be clicked to filter by that user. Sessions are computed once per uploaded file and cached for the session.
+**Logon Sessions** opens from the toolbar (between **Columns** and **Export CSV**) and pairs 4624 logons with 4634 logoffs by logon ID. It reports paired and still-open counts, and each row can be clicked to filter by that user. Sessions are computed once per uploaded file and cached for the session.
 
 ---
 
