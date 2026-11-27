@@ -495,6 +495,193 @@
         border-style: dashed;
       }
 
+      /* MCP toggle (sits left of the Volume Graph button) */
+      #mcp-ctl {
+        display: flex;
+        align-items: stretch;
+        gap: 4px;
+      }
+      #mcp-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #mcp-btn .mcp-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--text-head);
+        flex-shrink: 0;
+      }
+      #mcp-btn.on {
+        color: var(--accent);
+        border-color: var(--accent2);
+        background: var(--accent-dim);
+      }
+      #mcp-btn.on .mcp-dot {
+        background: var(--accent);
+        box-shadow: 0 0 6px rgba(127, 167, 160, 0.7);
+      }
+      #mcp-btn.blocked {
+        opacity: 0.5;
+      }
+      #mcp-more {
+        padding: 5px 8px;
+      }
+
+      /* MCP settings panel */
+      #mcp-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 260;
+        background: rgba(18, 19, 21, 0.72);
+        backdrop-filter: blur(2px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      #mcp-overlay.open {
+        display: flex;
+      }
+      .mcp-modal {
+        width: min(720px, 96vw);
+        max-height: 84vh;
+        background: var(--bg2);
+        border: 1px solid var(--border2);
+        border-radius: 8px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+      }
+      #mcp-body {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .mcp-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      .mcp-label {
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.7px;
+        color: var(--text-head);
+        min-width: 74px;
+      }
+      .mcp-row code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        padding: 3px 7px;
+        overflow-wrap: anywhere;
+      }
+      .mcp-mini {
+        background: transparent;
+        border: 1px solid var(--border2);
+        border-radius: 3px;
+        color: var(--text-dim);
+        font-size: 10.5px;
+        padding: 2px 8px;
+        cursor: pointer;
+      }
+      .mcp-mini:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .mcp-warn {
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: var(--warn);
+        background: var(--warn-bg);
+        border: 1px solid rgba(201, 168, 76, 0.25);
+        border-radius: 4px;
+        padding: 8px 10px;
+      }
+      .mcp-section-title {
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.8px;
+        color: var(--text-head);
+      }
+      .mcp-tools {
+        list-style: none;
+        display: grid;
+        gap: 4px;
+      }
+      .mcp-tools li {
+        font-size: 11.5px;
+        color: var(--text-dim);
+      }
+      .mcp-tools code {
+        font-family: var(--mono);
+        color: var(--text);
+      }
+      .mcp-tabs {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mcp-hint {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        line-height: 1.6;
+        color: var(--text-head);
+        overflow-wrap: anywhere;
+      }
+      .mcp-tab {
+        background: transparent;
+        border: 1px solid var(--border2);
+        border-radius: 3px;
+        color: var(--text-dim);
+        font-size: 11px;
+        padding: 3px 10px;
+        cursor: pointer;
+      }
+      .mcp-tab.active {
+        color: var(--accent);
+        border-color: var(--accent2);
+        background: var(--accent-dim);
+      }
+      #mcp-snippet {
+        font-family: var(--mono);
+        font-size: 11px;
+        line-height: 1.6;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 10px;
+        overflow: auto;
+        max-height: 260px;
+        white-space: pre;
+      }
+      .mcp-actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      #mcp-test-out,
+      .mcp-actions span {
+        font-size: 11px;
+        color: var(--text-dim);
+        font-family: var(--mono);
+      }
+
       /* compact time-range indicator shown when the volume graph is hidden */
       #range-bar {
         display: none;
@@ -1643,6 +1830,92 @@
       </div>
     </div>
 
+    <!-- MCP server panel -->
+    <div id="mcp-overlay" role="dialog" aria-modal="true" aria-label="MCP server">
+      <div class="mcp-modal">
+        <div class="sessions-head">
+          <span>MCP Server</span>
+          <button
+            type="button"
+            class="sessions-close"
+            onclick="closeMcpPanel()"
+            title="Close (Esc)"
+            aria-label="Close"
+          >
+            &times;
+          </button>
+        </div>
+        <div id="mcp-body">
+          <div class="mcp-row">
+            <span class="mcp-label">Status</span>
+            <span id="mcp-panel-status">off</span>
+            <label class="notable-toggle" style="margin-left: auto">
+              <input type="checkbox" id="mcp-switch" onchange="onMcpSwitch(this.checked)" />
+              Enabled
+            </label>
+          </div>
+          <div class="mcp-row">
+            <span class="mcp-label">Endpoint</span>
+            <code id="mcp-endpoint">—</code>
+          </div>
+          <div class="mcp-row">
+            <span class="mcp-label">Token</span>
+            <code id="mcp-token">—</code>
+            <button type="button" class="mcp-mini" onclick="revealMcpToken()">
+              Reveal
+            </button>
+            <button type="button" class="mcp-mini" onclick="copyMcpToken()">
+              Copy
+            </button>
+            <button type="button" class="mcp-mini" onclick="rotateMcpToken()">
+              Rotate
+            </button>
+          </div>
+          <div class="mcp-row">
+            <button type="button" class="mcp-mini" onclick="testMcp()">
+              Test endpoint
+            </button>
+            <span id="mcp-test-out"></span>
+          </div>
+          <div class="mcp-warn">
+            Any agent connected to this endpoint can read every event in the
+            loaded logs. Enable it only while you are using it, and keep the
+            token private.
+          </div>
+          <div class="mcp-section-title">Tools (read-only)</div>
+          <ul class="mcp-tools">
+            <li><code>list_sessions</code> — loaded logs, newest first</li>
+            <li><code>get_summary</code> — totals, levels, top sources, timeline</li>
+            <li><code>search_events</code> — filters, search, sort, paging</li>
+            <li><code>get_event</code> — one event, optional raw XML</li>
+            <li><code>get_logon_sessions</code> — 4624/4634 pairs</li>
+            <li><code>get_timeline</code> — volume histogram, optional range</li>
+          </ul>
+          <div class="mcp-section-title">Connect an agent</div>
+          <div class="mcp-tabs">
+            <button type="button" class="mcp-tab active" data-mcp-tab="opencode" onclick="selectMcpTab('opencode')">OpenCode</button>
+            <button type="button" class="mcp-tab" data-mcp-tab="claudecode" onclick="selectMcpTab('claudecode')">Claude Code</button>
+            <button type="button" class="mcp-tab" data-mcp-tab="claude" onclick="selectMcpTab('claude')">Claude Desktop</button>
+            <button type="button" class="mcp-tab" data-mcp-tab="openclaw" onclick="selectMcpTab('openclaw')">OpenClaw</button>
+            <button type="button" class="mcp-tab" data-mcp-tab="codex" onclick="selectMcpTab('codex')">OpenAI Codex</button>
+          </div>
+          <pre id="mcp-snippet"></pre>
+          <div id="mcp-snippet-hint" class="mcp-hint"></div>
+          <div class="mcp-actions">
+            <button type="button" class="mcp-mini" onclick="copyMcpSnippet()">
+              Copy config
+            </button>
+            <span id="mcp-copy-out" class="mcp-test-out"></span>
+          </div>
+          <div class="detail-empty">
+            After enabling or rotating, already-open agent sessions must
+            reconnect. The panel only shows the full token right after an
+            enable or rotate — otherwise rotate again to get a fresh one.
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Main -->
     <div id="main">
       <!-- Sidebar -->
@@ -1762,6 +2035,26 @@
             ></div>
           </div>
           <span class="toolbar-info" id="tb-count">— events</span>
+          <div id="mcp-ctl">
+            <button
+              class="export-btn"
+              id="mcp-btn"
+              onclick="toggleMcp()"
+              title="Run a read-only MCP server so an agent can read the loaded logs"
+              aria-pressed="false"
+            >
+              <span class="mcp-dot"></span><span id="mcp-state">MCP off</span>
+            </button>
+            <button
+              class="export-btn"
+              id="mcp-more"
+              onclick="openMcpPanel()"
+              title="MCP server settings and agent config"
+              aria-label="MCP server settings"
+            >
+              ⋯
+            </button>
+          </div>
           <div id="tl-menu-wrap">
             <button
               class="export-btn"
@@ -3535,7 +3828,321 @@
         }
       });
 
+      // ---- MCP server control ----
+      let mcpState = {
+        enabled: false,
+        url: "",
+        token_masked: "",
+        tool_count: 6,
+        blocked_reason: null,
+      };
+      let mcpToken = ""; // full token, memory only: set by enable/rotate
+      let mcpRevealed = false;
+      let mcpTab = "opencode";
+
+      async function loadMcpStatus() {
+        try {
+          const r = await fetch("/api/mcp/status", { cache: "no-store" });
+          if (r.ok) mcpState = await r.json();
+        } catch (e) {
+          /* server unreachable; keep the last known state */
+        }
+        renderMcpState();
+      }
+
+      // Returns { text, path, cli? } for the selected client. Shapes follow each
+      // client's current docs (OpenCode v2 uses mcp.servers, not mcp.<name>).
+      function mcpSnippet() {
+        const url =
+          mcpState.url || `http://127.0.0.1:${location.port || 5000}/mcp`;
+        const token = mcpToken || "<token>";
+        const auth = `Bearer ${token}`;
+        if (mcpTab === "claudecode") {
+          return {
+            path: "~/.mcp.json (project) or ~/.claude.json (user)",
+            text: JSON.stringify(
+              {
+                mcpServers: {
+                  "evtx-viewer": {
+                    type: "http",
+                    url,
+                    headers: { Authorization: auth },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+            cli: `claude mcp add --transport http evtx-viewer ${url} --header "Authorization: ${auth}"`,
+          };
+        }
+        if (mcpTab === "claude") {
+          return {
+            path: "claude_desktop_config.json — bridge via npx mcp-remote (works on every build)",
+            text: JSON.stringify(
+              {
+                mcpServers: {
+                  "evtx-viewer": {
+                    command: "npx",
+                    args: ["-y", "mcp-remote", url, "--header", `Authorization: ${auth}`],
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          };
+        }
+        if (mcpTab === "openclaw") {
+          return {
+            path: "~/.openclaw/openclaw.json",
+            text: JSON.stringify(
+              {
+                mcp: {
+                  servers: {
+                    "evtx-viewer": {
+                      transport: "streamable-http",
+                      url,
+                      headers: { Authorization: auth },
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+            cli: `openclaw mcp add evtx-viewer --url ${url.replace(/^https?:\/\//, "")} --transport streamable-http`,
+          };
+        }
+        if (mcpTab === "codex") {
+          return {
+            path: "~/.codex/config.toml (or project .codex/config.toml)",
+            text:
+              `[mcp_servers.evtx-viewer]\n` +
+              `url = "${url}"\n` +
+              `http_headers = { Authorization = "${auth}" }\n`,
+          };
+        }
+        return {
+          path: "opencode.json (project) or ~/.config/opencode/opencode.json",
+          text: JSON.stringify(
+            {
+              mcp: {
+                servers: {
+                  "evtx-viewer": {
+                    type: "remote",
+                    url,
+                    headers: { Authorization: auth },
+                  },
+                },
+              },
+            },
+            null,
+            2,
+          ),
+          cli: `opencode mcp add evtx-viewer --url ${url} --header "Authorization=${auth}"`,
+        };
+      }
+
+      function renderMcpState() {
+        const btn = document.getElementById("mcp-btn");
+        if (!btn) return;
+        const on = !!mcpState.enabled;
+        const blocked = mcpState.blocked_reason;
+        btn.classList.toggle("on", on);
+        btn.classList.toggle("blocked", !!blocked);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        document.getElementById("mcp-state").textContent = on
+          ? "MCP on"
+          : "MCP off";
+        btn.title = blocked
+          ? "MCP is unavailable on a non-loopback bind address (EVTX_MCP_ALLOW_REMOTE=1 overrides)"
+          : on
+            ? "MCP server is on — click to turn it off"
+            : "MCP server is off — click to turn it on";
+
+        const status = document.getElementById("mcp-panel-status");
+        if (status) {
+          status.textContent = blocked
+            ? `blocked (${blocked})`
+            : on
+              ? "on — agents can connect"
+              : "off";
+        }
+        const switchEl = document.getElementById("mcp-switch");
+        if (switchEl) switchEl.checked = on;
+        const endpoint = document.getElementById("mcp-endpoint");
+        if (endpoint) endpoint.textContent = mcpState.url || "—";
+        const tokenEl = document.getElementById("mcp-token");
+        if (tokenEl) {
+          tokenEl.textContent =
+            (mcpRevealed && mcpToken) || mcpState.token_masked || "—";
+        }
+        const snippet = mcpSnippet();
+        const snippetEl = document.getElementById("mcp-snippet");
+        if (snippetEl) snippetEl.textContent = snippet.text;
+        const hintEl = document.getElementById("mcp-snippet-hint");
+        if (hintEl) {
+          hintEl.textContent =
+            "File: " + snippet.path + (snippet.cli ? " · or: " + snippet.cli : "");
+        }
+      }
+
+      async function toggleMcp() {
+        if (mcpState.blocked_reason) {
+          openMcpPanel();
+          return;
+        }
+        const enable = !mcpState.enabled;
+        try {
+          const r = await fetch(enable ? "/api/mcp/enable" : "/api/mcp/disable", {
+            method: "POST",
+          });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            alert(body.error || "MCP request failed");
+            return;
+          }
+          mcpToken = enable ? body.token || "" : "";
+          mcpRevealed = false;
+          await loadMcpStatus();
+          if (enable) openMcpPanel();
+        } catch (e) {
+          alert("Cannot reach the server");
+        }
+      }
+
+      function onMcpSwitch(checked) {
+        if (checked !== !!mcpState.enabled) toggleMcp();
+      }
+
+      async function rotateMcpToken() {
+        try {
+          const r = await fetch("/api/mcp/rotate", { method: "POST" });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            alert(body.error || "Token rotation failed");
+            return;
+          }
+          mcpToken = body.token || "";
+          mcpRevealed = false;
+          await loadMcpStatus();
+        } catch (e) {
+          alert("Cannot reach the server");
+        }
+      }
+
+      function revealMcpToken() {
+        if (!mcpToken) {
+          alert(
+            "The full token is only shown right after enabling or rotating. Rotate to get a fresh one.",
+          );
+          return;
+        }
+        mcpRevealed = !mcpRevealed;
+        renderMcpState();
+      }
+
+      async function copyMcpToken() {
+        const value = mcpToken;
+        const out = document.getElementById("mcp-copy-out");
+        if (!value) {
+          if (out) out.textContent = "Rotate first to get a copyable token";
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(value);
+          if (out) out.textContent = "Token copied";
+        } catch (e) {
+          if (out) out.textContent = "Copy failed — reveal and select it";
+        }
+      }
+
+      async function copyMcpSnippet() {
+        const out = document.getElementById("mcp-copy-out");
+        try {
+          await navigator.clipboard.writeText(mcpSnippet().text);
+          if (out) out.textContent = "Config copied";
+        } catch (e) {
+          if (out) out.textContent = "Copy failed — select it manually";
+        }
+      }
+
+      async function testMcp() {
+        const out = document.getElementById("mcp-test-out");
+        if (!out) return;
+        if (!mcpToken) {
+          out.textContent = "Rotate to get a fresh token, then test";
+          return;
+        }
+        out.textContent = "Testing…";
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 6000);
+        try {
+          const r = await fetch("/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+              Authorization: `Bearer ${mcpToken}`,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: {
+                protocolVersion: "2025-11-25",
+                capabilities: {},
+                clientInfo: { name: "evtx-viewer-ui", version: "1" },
+              },
+            }),
+            signal: ctl.signal,
+          });
+          out.textContent = r.ok
+            ? `OK — HTTP ${r.status}`
+            : `Failed — HTTP ${r.status}`;
+        } catch (e) {
+          out.textContent =
+            "Failed — " + (e.name === "AbortError" ? "timeout" : "network error");
+        } finally {
+          clearTimeout(timer);
+          ctl.abort();
+        }
+      }
+
+      function openMcpPanel() {
+        document.getElementById("mcp-overlay").classList.add("open");
+        renderMcpState();
+        loadMcpStatus();
+      }
+
+      function closeMcpPanel() {
+        document.getElementById("mcp-overlay").classList.remove("open");
+      }
+
+      function selectMcpTab(tab) {
+        mcpTab = tab;
+        document.querySelectorAll("[data-mcp-tab]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.mcpTab === tab);
+        });
+        renderMcpState();
+      }
+
+      document.getElementById("mcp-overlay").addEventListener("click", (e) => {
+        if (e.target.id === "mcp-overlay") closeMcpPanel();
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (
+          e.key === "Escape" &&
+          document.getElementById("mcp-overlay").classList.contains("open")
+        ) {
+          closeMcpPanel();
+        }
+      });
+
       // INIT
+      loadMcpStatus();
       loadColumnPrefs();
       applyColumnVisibility();
       loadVolumePref();

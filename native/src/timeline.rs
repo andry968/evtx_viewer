@@ -8,10 +8,19 @@ pub const BUCKET_STEPS: [i64; 20] = [
 ];
 
 pub fn build_timeline(events: &[Event]) -> Timeline {
+    build_timeline_for(events.iter())
+}
+
+/// Same histogram, but over an arbitrary (repeatable) event iterator — used by
+/// the MCP `get_timeline` tool when it narrows to a time range.
+pub fn build_timeline_for<'a, I>(events: I) -> Timeline
+where
+    I: IntoIterator<Item = &'a Event> + Clone,
+{
     let mut start = i64::MAX;
     let mut end = i64::MIN;
     let mut any = false;
-    for ev in events {
+    for ev in events.clone() {
         if let Some(ts) = ev.ts {
             any = true;
             start = start.min(ts);

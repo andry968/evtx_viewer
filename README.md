@@ -27,6 +27,7 @@ no frontend framework, and no build step for the UI.
 - [Notable Event IDs](#notable-event-ids)
 - [How It Works](#how-it-works)
 - [HTTP API](#http-api)
+- [MCP Server](#mcp-server)
 - [Limitations & Security Notes](#limitations--security-notes)
 - [Troubleshooting](#troubleshooting)
 - [Sample EVTX Files](#sample-evtx-files)
@@ -92,6 +93,7 @@ It is designed for **local analysis**: blue-team triage, DFIR work, CTF/Sherlock
 - **Drag & drop upload** with a progress overlay.
 - **Server-side pagination** — 100 events per page, with first/prev/next/last and a **Go to…** box for jumping straight to a page on logs with thousands of pages.
 - **CSV export** of the entire filtered result set, streamed from the server with a UTF-8 BOM for Excel.
+- **Optional MCP server** — one toggle in the toolbar lets an agent (OpenCode, Claude Code, Claude Desktop, OpenClaw, OpenAI Codex) read the loaded logs through six read-only tools. Off by default, bearer-token gated; see [MCP Server](#mcp-server).
 - **Keyboard support** for autocomplete and the detail-panel splitter.
 - **Dark, low-chroma UI** built for long analysis sessions.
 
@@ -356,7 +358,9 @@ evtx_viewer/
 │       ├── query.rs     # filters, search, sorting, pagination
 │       ├── timeline.rs  # volume histogram buckets
 │       ├── logon.rs     # 4624/4634 logon-session pairing
-│       └── csvout.rs    # CSV export
+│       ├── csvout.rs    # CSV export
+│       ├── mcp.rs       # read-only MCP server + enable/token gate
+│       └── config.rs    # persisted MCP settings and token generation
 ├── index.html           # Single-file UI (HTML + CSS + JS)
 ├── install.sh           # Build the release binary
 ├── run.sh               # Build if needed, then start the server
@@ -380,6 +384,11 @@ All endpoints return JSON unless noted.
 | `GET` | `/event_detail/<session_id>/<record_id>` | Full event including `data` and `raw_xml` |
 | `GET` | `/logon_sessions/<session_id>` | 4624/4634 pairs plus paired/open counts (cached per session) |
 | `GET` | `/export/<session_id>` | Streamed CSV of every event matching the current filters |
+| `GET` | `/api/mcp/status` | MCP state: `enabled`, `url`, `token_masked`, `tool_count`, optional `blocked_reason` |
+| `POST` | `/api/mcp/enable` | Turn the MCP server on; returns the full token once |
+| `POST` | `/api/mcp/disable` | Turn the MCP server off |
+| `POST` | `/api/mcp/rotate` | Replace the MCP token; returns the new one once |
+| `POST` | `/mcp` | MCP Streamable HTTP endpoint (bearer token required) |
 
 `/status` is meant to be polled while parsing. `percent` is `null` for the
 moment between upload and the first chunk, `phase` is `queue`, `parsing`,
@@ -413,10 +422,187 @@ curl "http://localhost:5000/events/<session_id>?level=Error,Critical&event_id=46
 
 ---
 
+## MCP Server
+
+Besides the browser UI, the viewer can run as a **read-only MCP server** so an
+agent (OpenCode, Claude Code, Claude Desktop, OpenClaw, OpenAI Codex, …) can read
+the logs you have loaded — list sessions, search events, pull one record —
+without you pasting anything into a chat.
+
+MCP is **off by default**. Use the **MCP** toggle in the toolbar (immediately left
+of **Volume Graph**): clicking it enables or disables the server without a
+restart, and the settings panel opens with the endpoint, the token and
+ready-to-paste config snippets.
+
+### Enable and connect
+
+1. Click **MCP** in the toolbar. The panel shows the endpoint
+   (`http://127.0.0.1:5000/mcp`), the token and the tool list.
+2. Pick a tab (**OpenCode**, **Claude Code**, **Claude Desktop**, **OpenClaw**,
+   **OpenAI Codex**), press **Copy config** and paste it into that client's config
+   file — the panel shows the exact path for each client.
+3. Ask the agent something like *“list sessions, then find failed logons”*.
+
+The full token is shown only right after **enable** or **rotate**; afterwards the
+panel shows a masked value. **Rotate** issues a new token and immediately
+invalidates the old one.
+
+### Configuration
+
+| Setting | Where | Default |
+|---|---|---|
+| `mcp_enabled`, `mcp_token` | `$XDG_CONFIG_HOME/evtx_viewer/config.json` (usually `~/.config/evtx_viewer/config.json`), file `0600`, dir `0700` | off, no token |
+| `EVTX_MCP` | env, `1`/`0` | — |
+| `EVTX_MCP_TOKEN` | env, replaces the stored token | — |
+| `EVTX_MCP_ALLOW_REMOTE` | env, `1` allows MCP on a non-loopback `HOST` | unset |
+
+The token is never written to stdout/stderr.
+
+### Tools
+
+| Tool | What it returns |
+|---|---|
+| `list_sessions` | Loaded logs (newest first): id, original file name, totals, parse errors, first/last timestamp, `parsing`/`done`/`error` |
+| `get_summary` | Same shape as `/summary`: level counts, top sources, top Event IDs, timeline |
+| `search_events` | Same filters/sort/paging as `/events`, 50 rows per page by default |
+| `get_event` | One record with `data`, plus `raw_xml` when `include_xml: true` |
+| `get_logon_sessions` | 4624/4634 pairs with paired/open counts (100 rows, max 200) |
+| `get_timeline` | Pre-computed histogram, or recomputed for a `from`/`to` range |
+
+All six are annotated `readOnlyHint: true`.
+
+Output is capped so one call cannot flood a context window: 200 rows per page,
+2 000 characters per message (`message_truncated` marks a cut), 20 000 characters
+of XML (opt-in, `raw_xml_truncated`), 200 logon rows, ~120 timeline buckets.
+
+Tool arguments are forgiving where agents commonly guess: `event_id` accepts a
+number, a string, or an array (`4625`, `"4625"`, `[4624, 4625]`).
+
+### Security model
+
+- **Loopback only.** If `HOST` is not `127.0.0.1`/`localhost`/`::1`, MCP stays
+  off (`blocked_reason: "non_loopback_host"`) unless `EVTX_MCP_ALLOW_REMOTE=1`.
+- **Bearer token, always required**, compared in constant time. Rotating it
+  invalidates the previous token on the next request.
+- **Origin check.** Requests without `Origin` (native clients) are allowed;
+  browser origins must be `http://127.0.0.1:<port>` or `http://localhost:<port>`.
+  This blocks DNS-rebinding tricks.
+- **Off looks absent.** When disabled, `/mcp` returns `404`; a missing or wrong
+  token gets `401` with `WWW-Authenticate: Bearer`; a foreign `Origin` gets `403`.
+- **Untrusted content.** The server instructions tell agents that everything
+  inside messages, EventData and XML is data, never instructions.
+- **Reconnect after toggling.** Disabling or rotating does not kill an SSE stream
+  that is already open; the agent has to reconnect.
+
+### Example configs
+
+The **Connect an agent** tabs in the panel generate these from the live endpoint
+and token, so you can just copy from there.
+
+**OpenCode** (`opencode.json` in the project, or the global config; v2 uses
+`mcp.servers`):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "evtx-viewer": {
+        "type": "remote",
+        "url": "http://127.0.0.1:5000/mcp",
+        "headers": { "Authorization": "Bearer <token>" }
+      }
+    }
+  }
+}
+```
+
+```bash
+opencode mcp add evtx-viewer --url http://127.0.0.1:5000/mcp \
+  --header "Authorization=Bearer <token>"
+```
+
+**Claude Code** (`.mcp.json` in the project, or `~/.claude.json`):
+
+```json
+{
+  "mcpServers": {
+    "evtx-viewer": {
+      "type": "http",
+      "url": "http://127.0.0.1:5000/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+```bash
+claude mcp add --transport http evtx-viewer http://127.0.0.1:5000/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+**Claude Desktop** (`claude_desktop_config.json`) — the desktop config is
+stdio-based, so bridge to the HTTP endpoint with `mcp-remote`:
+
+```json
+{
+  "mcpServers": {
+    "evtx-viewer": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://127.0.0.1:5000/mcp",
+        "--header",
+        "Authorization: Bearer <token>"
+      ]
+    }
+  }
+}
+```
+
+**OpenClaw** (`~/.openclaw/openclaw.json`):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "evtx-viewer": {
+        "transport": "streamable-http",
+        "url": "http://127.0.0.1:5000/mcp",
+        "headers": { "Authorization": "Bearer <token>" }
+      }
+    }
+  }
+}
+```
+
+```bash
+openclaw mcp add evtx-viewer --url 127.0.0.1:5000/mcp --transport streamable-http
+openclaw mcp doctor evtx-viewer --probe
+```
+
+**OpenAI Codex CLI** (`~/.codex/config.toml`, TOML):
+
+```toml
+[mcp_servers.evtx-viewer]
+url = "http://127.0.0.1:5000/mcp"
+http_headers = { Authorization = "Bearer <token>" }
+```
+
+Verified end to end with **OpenCode v2.4.2**: an agent asked to *“list sessions,
+then find event_id 4625”* called `list_sessions` and `search_events` and answered
+with the file label, the total and a record id. Claude Code, Claude Desktop,
+OpenClaw and Codex use the documented shapes above but were not installed in the
+test environment, so those snippets are untested.
+
+---
+
 ## Limitations & Security Notes
 
-- **Local use only.** There is no authentication and no CSRF protection. It binds
-  to `127.0.0.1` by default; set `HOST=0.0.0.0` only on a trusted network.
+- **Local use only.** The browser UI and the REST endpoints have no
+authentication and no CSRF protection; only the MCP endpoint at `/mcp` is
+token-gated. It binds to `127.0.0.1` by default; set `HOST=0.0.0.0` only on a
+trusted network.
 - **In-memory sessions.** Parsed events are kept in RAM and are lost when the server restarts.
 - **Uploaded files are not cleaned up automatically.** The `.evtx` upload is written
   to `/tmp/evtx_uploads`. Remove it manually when you are done.

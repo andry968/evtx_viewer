@@ -6,6 +6,7 @@ native/target/
 !.env.example
 .opencode/
 .freebuff/
+note.txt
 PLAN.md
 # Python leftovers
 __pycache__/

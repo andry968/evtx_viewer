@@ -132,7 +132,7 @@ pub struct Bucket {
     pub verb: u64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Clone)]
 pub struct Timeline {
     pub bucket: i64,
     pub start: i64,
@@ -193,14 +193,19 @@ pub struct State {
 
 pub struct Session {
     pub path: PathBuf,
+    /// Original upload file name, shown by `list_sessions` over MCP.
+    pub label: String,
+    pub created_at: std::time::SystemTime,
     pub state: RwLock<State>,
     pub logon: RwLock<Option<Arc<LogonReport>>>,
 }
 
 impl Session {
-    pub fn new(path: PathBuf) -> Session {
+    pub fn new(path: PathBuf, label: String) -> Session {
         Session {
             path,
+            label,
+            created_at: std::time::SystemTime::now(),
             state: RwLock::new(State {
                 status: Status::Parsing,
                 phase: "queue",

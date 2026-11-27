@@ -3,8 +3,10 @@
 //! Serves the single-page UI and every API endpoint the old Flask app exposed,
 //! with the parsing and indexing done natively.
 
+mod config;
 mod csvout;
 mod logon;
+mod mcp;
 mod model;
 mod parse;
 mod query;
@@ -12,14 +14,18 @@ mod timeline;
 
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::tower::{
+    StreamableHttpServerConfig, StreamableHttpService,
+};
 use serde::Serialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -34,8 +40,9 @@ const PER_PAGE_MAX: usize = 1000;
 
 #[derive(Clone)]
 struct AppState {
-    sessions: Arc<RwLock<HashMap<String, Arc<Session>>>>,
+    sessions: mcp::Sessions,
     root: Arc<PathBuf>,
+    mcp: Arc<mcp::McpControl>,
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +142,7 @@ async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Resp
         }
         drop(out);
 
-        let session = Arc::new(Session::new(filepath));
+        let session = Arc::new(Session::new(filepath, upload_label(&filename)));
         state
             .sessions
             .write()
@@ -152,6 +159,18 @@ async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Resp
 
 fn err(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// Keeps only the file name of an upload, so `list_sessions` can show it.
+fn upload_label(filename: &str) -> String {
+    let normalized = filename.replace('\\', "/");
+    let base = normalized.rsplit('/').next().unwrap_or("").trim();
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "upload.evtx".to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn get_session(state: &AppState, id: &str) -> Option<Arc<Session>> {
@@ -360,6 +379,87 @@ async fn export_csv(
 }
 
 // ---------------------------------------------------------------------------
+// MCP endpoints: gate + enable/disable/rotate, no restart required
+// ---------------------------------------------------------------------------
+
+fn persist_mcp(state: &AppState) {
+    let cfg = config::McpConfig {
+        mcp_enabled: state.mcp.is_enabled(),
+        mcp_token: state.mcp.token(),
+    };
+    if let Err(e) = config::save(&cfg) {
+        eprintln!("evtx_viewer: cannot save MCP config: {e}");
+    }
+}
+
+async fn mcp_status(State(state): State<AppState>) -> Response {
+    Json(state.mcp.status()).into_response()
+}
+
+async fn mcp_enable(State(state): State<AppState>) -> Response {
+    if let Some(reason) = state.mcp.blocked_reason {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "MCP cannot be enabled on this bind address", "blocked_reason": reason})),
+        )
+            .into_response();
+    }
+    // Keep an existing token; only create one when there is none yet.
+    let mut token = state.mcp.token();
+    if token.is_empty() {
+        token = config::generate_token();
+        state.mcp.set_token(token.clone());
+    }
+    state.mcp.set_enabled(true);
+    persist_mcp(&state);
+    Json(json!({"enabled": true, "url": state.mcp.url(), "token": token})).into_response()
+}
+
+async fn mcp_disable(State(state): State<AppState>) -> Response {
+    state.mcp.set_enabled(false);
+    persist_mcp(&state);
+    Json(json!({"enabled": false})).into_response()
+}
+
+async fn mcp_rotate(State(state): State<AppState>) -> Response {
+    if let Some(reason) = state.mcp.blocked_reason {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "MCP cannot be enabled on this bind address", "blocked_reason": reason})),
+        )
+            .into_response();
+    }
+    let token = config::generate_token();
+    state.mcp.set_token(token.clone());
+    persist_mcp(&state);
+    Json(json!({"enabled": state.mcp.is_enabled(), "url": state.mcp.url(), "token": token}))
+        .into_response()
+}
+
+async fn mcp_entry(
+    state: AppState,
+    service: Arc<StreamableHttpService<mcp::EvtxMcp, LocalSessionManager>>,
+    req: Request,
+) -> Response {
+    // Off looks like nothing is there at all.
+    if !state.mcp.is_enabled() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !state.mcp.token_ok(req.headers()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"error": "invalid or missing MCP token"})),
+        )
+            .into_response();
+    }
+    if !state.mcp.origin_allowed(req.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    service.handle(req).await.map(Body::new).into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -375,10 +475,58 @@ async fn main() {
         .unwrap_or(5000);
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
 
-    let state = AppState {
-        sessions: Arc::new(RwLock::new(HashMap::new())),
-        root: Arc::new(root),
+    // MCP config: file first, then the environment overrides.
+    let mut cfg = config::load();
+    if let Ok(v) = std::env::var("EVTX_MCP") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" | "yes" => cfg.mcp_enabled = true,
+            "0" | "false" | "off" | "no" => cfg.mcp_enabled = false,
+            _ => {}
+        }
+    }
+    if let Ok(v) = std::env::var("EVTX_MCP_TOKEN") {
+        if !v.trim().is_empty() {
+            cfg.mcp_token = v.trim().to_string();
+        }
+    }
+
+    // DNS-rebinding defence: loopback binds only, unless explicitly overridden.
+    let allow_remote = std::env::var("EVTX_MCP_ALLOW_REMOTE")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    let blocked_reason = if loopback || allow_remote {
+        None
+    } else {
+        Some("non_loopback_host")
     };
+
+    if cfg.mcp_enabled && cfg.mcp_token.is_empty() {
+        cfg.mcp_token = config::generate_token();
+        if let Err(e) = config::save(&cfg) {
+            eprintln!("evtx_viewer: cannot save MCP config: {e}");
+        }
+    }
+
+    let state = AppState {
+        sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
+        root: Arc::new(root),
+        mcp: Arc::new(mcp::McpControl::new(
+            cfg.mcp_enabled,
+            cfg.mcp_token,
+            blocked_reason,
+            port,
+        )),
+    };
+
+    let mcp_service = Arc::new(StreamableHttpService::<mcp::EvtxMcp, LocalSessionManager>::new(
+        {
+            let sessions = Arc::clone(&state.sessions);
+            move || Ok(mcp::EvtxMcp::new(Arc::clone(&sessions)))
+        },
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default(),
+    ));
 
     let app = Router::new()
         .route("/", get(index))
@@ -389,6 +537,19 @@ async fn main() {
         .route("/event_detail/{id}/{rid}", get(event_detail))
         .route("/logon_sessions/{id}", get(logon_sessions))
         .route("/export/{id}", get(export_csv))
+        .route("/api/mcp/status", get(mcp_status))
+        .route("/api/mcp/enable", post(mcp_enable))
+        .route("/api/mcp/disable", post(mcp_disable))
+        .route("/api/mcp/rotate", post(mcp_rotate))
+        .route(
+            "/mcp",
+            any(
+                move |State(state): State<AppState>, req: Request| {
+                    let service = Arc::clone(&mcp_service);
+                    async move { mcp_entry(state, service, req).await }
+                },
+            ),
+        )
         // Event logs are routinely hundreds of MB; the upload is streamed to
         // disk, so the default 2 MB extractor limit does not apply here.
         .layer(DefaultBodyLimit::disable())
