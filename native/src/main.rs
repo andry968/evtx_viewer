@@ -40,6 +40,41 @@ struct AppState {
 }
 
 // ---------------------------------------------------------------------------
+// Upload lifecycle
+// ---------------------------------------------------------------------------
+
+/// The upload directory must stay private even when it already exists with a
+/// looser mode from an older run.
+async fn prepare_upload_dir(dir: &FsPath) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    Ok(())
+}
+
+/// One file at a time: drop the old in-memory sessions and remove every
+/// leftover `.evtx` before accepting a new upload. Sessions live only in RAM,
+/// so a file left in this directory is already orphaned.
+async fn reset_uploads(state: &AppState, dir: &FsPath) {
+    state.mcp.clear_sessions();
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("evtx") {
+            continue;
+        }
+        if let Err(e) = tokio::fs::remove_file(&path).await {
+            eprintln!("could not remove old upload {}: {e}", path.display());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------
 
@@ -113,9 +148,10 @@ async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Resp
         }
 
         let session_id = uuid::Uuid::new_v4().to_string();
-        if let Err(e) = tokio::fs::create_dir_all(UPLOAD_DIR).await {
+        if let Err(e) = prepare_upload_dir(FsPath::new(UPLOAD_DIR)).await {
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
+        reset_uploads(&state, FsPath::new(UPLOAD_DIR)).await;
         let filepath = FsPath::new(UPLOAD_DIR).join(format!("{session_id}.evtx"));
         // `create_new` refuses to reuse an existing path, and the file is only
         // readable by this user for as long as it lives.
@@ -867,6 +903,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn upload_dir_is_private() {
+        let dir = std::env::temp_dir().join(format!("viewer_dir_test_{}", uuid::Uuid::new_v4()));
+        prepare_upload_dir(&dir).await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_upload_drops_old_sessions_and_files() {
+        let dir = std::env::temp_dir().join(format!("viewer_reset_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.evtx");
+        let orphan = dir.join("orphan.evtx");
+        let other = dir.join("notes.txt");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&orphan, b"orphan").unwrap();
+        std::fs::write(&other, b"keep").unwrap();
+
+        let state = test_state(true);
+        state.mcp.note_session("old-session");
+        reset_uploads(&state, &dir).await;
+
+        assert_eq!(state.mcp.session_count(), 0);
+        assert!(!old.exists(), "old upload should be removed");
+        assert!(!orphan.exists(), "orphaned upload should be removed");
+        assert!(other.exists(), "unrelated files are not ours to delete");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

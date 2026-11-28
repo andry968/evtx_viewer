@@ -175,8 +175,10 @@ and is used with attribution under its terms of use.
 - **Local use only.** The UI and REST endpoints have no authentication; only
   `/mcp` is token-gated. Bind to `127.0.0.1` (the default).
 - **In-memory sessions.** Parsed events live in RAM and disappear on restart.
-- **Uploads are not cleaned up automatically** — they sit in `/tmp/evtx_uploads`
-  with mode `0600`. Remove them when you are done.
+- **One upload at a time.** A new upload drops the previous session and deletes
+  old `.evtx` files in `/tmp/evtx_uploads` (directory `0700`, files `0600`).
+  Files left after the last upload are still there after shutdown — remove the
+  directory when you are done.
 - **No MCP progress notifications** (rmcp 3.12 limitation); calls stay short instead.
 - **Dark theme only**, and the UI does not yet expose the findings rules — they
   are available to agents today and to the UI next.
