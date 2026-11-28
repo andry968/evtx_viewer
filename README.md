@@ -10,12 +10,7 @@
 Python, no desktop app — one Rust binary serves the API and a single-file UI.
 
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
-the original XML, and hand the same session to a local AI agent over MCP.
-
-```bash
-git clone https://github.com/andry968/evtx_viewer.git && cd evtx_viewer
-./install.sh && ./run.sh      # then open http://localhost:5000
-```
+the original XML, and **hand the same session to a local AI agent over MCP**.
 
 ---
 
@@ -59,8 +54,6 @@ Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting
 - Linux
 - Rust 1.75+ (<https://rustup.rs>)
 - A modern browser
-
-No Python, venv, or system libraries.
 
 ## Install
 
@@ -120,7 +113,7 @@ Details and the memory trade-off: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Agent access over MCP
+## Agent access over MCP (Optional)
 
 The viewer can expose the loaded sessions to a local agent — OpenCode, Claude
 Code, Claude Desktop, OpenClaw, OpenAI Codex. It is **off by default**, bound to
