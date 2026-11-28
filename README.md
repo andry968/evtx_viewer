@@ -118,7 +118,9 @@ Details and the memory trade-off: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 The viewer can expose the loaded sessions to a local agent — OpenCode, Claude
 Code, Claude Desktop, OpenClaw, OpenAI Codex. It is **off by default**, bound to
 loopback, and gated by a bearer token. One click on **MCP** in the toolbar turns
-it on and shows ready-to-paste configs.
+it on and shows ready-to-paste configs. The token survives restarts; after a
+reload, use **Reveal** in the MCP panel to see it again. **Rotate & disconnect**
+is only for a leaked token — it invalidates every connected agent.
 
 ```json
 {

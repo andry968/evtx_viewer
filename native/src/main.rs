@@ -408,7 +408,7 @@ async fn export_csv(
 }
 
 // ---------------------------------------------------------------------------
-// MCP endpoints: gate + enable/disable/rotate, no restart required
+// MCP endpoints: gate + enable/disable/rotate/reveal, no restart required
 // ---------------------------------------------------------------------------
 
 fn persist_mcp(state: &AppState) {
@@ -494,6 +494,16 @@ async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .into_response()
 }
 
+/// Re-show the persisted token without changing it. Rotate is the only action
+/// that issues a new token and drops established sessions; reveal is safe after
+/// a browser reload, where the UI only remembers the masked value.
+async fn mcp_reveal(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if cross_origin(&headers, &state.mcp) {
+        return forbidden_origin();
+    }
+    Json(json!({"token": state.mcp.token(), "enabled": state.mcp.is_enabled()})).into_response()
+}
+
 async fn mcp_entry(
     state: AppState,
     service: Arc<StreamableHttpService<mcp::EvtxMcp, LocalSessionManager>>,
@@ -572,6 +582,7 @@ fn build_app(
         .route("/api/mcp/enable", post(mcp_enable))
         .route("/api/mcp/disable", post(mcp_disable))
         .route("/api/mcp/rotate", post(mcp_rotate))
+        .route("/api/mcp/reveal", post(mcp_reveal))
         .route(
             "/mcp",
             any(move |State(state): State<AppState>, req: Request| {
@@ -760,7 +771,12 @@ mod tests {
 
     #[tokio::test]
     async fn control_endpoints_reject_cross_origin_posts() {
-        for uri in ["/api/mcp/enable", "/api/mcp/disable", "/api/mcp/rotate"] {
+        for uri in [
+            "/api/mcp/enable",
+            "/api/mcp/disable",
+            "/api/mcp/rotate",
+            "/api/mcp/reveal",
+        ] {
             let app = test_app(test_state(true));
             let response = app
                 .oneshot(request("POST", uri, None, Some("http://evil.example")))
@@ -780,6 +796,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn reveal_returns_the_existing_token_without_rotating_or_dropping_sessions() {
+        let state = test_state(true);
+        state.mcp.note_session("live-session");
+
+        for _ in 0..2 {
+            let app = test_app(state.clone());
+            let response = app
+                .oneshot(request("POST", "/api/mcp/reveal", None, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["token"], "evtx_testtoken");
+            assert_eq!(body["enabled"], true);
+        }
+        assert_eq!(state.mcp.token(), "evtx_testtoken");
+        assert_eq!(state.mcp.session_count(), 1);
     }
 
     #[tokio::test]

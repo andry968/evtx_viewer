@@ -1861,14 +1861,24 @@
           <div class="mcp-row">
             <span class="mcp-label">Token</span>
             <code id="mcp-token">—</code>
-            <button type="button" class="mcp-mini" onclick="revealMcpToken()">
+            <button
+              type="button"
+              class="mcp-mini"
+              id="mcp-reveal-btn"
+              onclick="revealMcpToken()"
+            >
               Reveal
             </button>
             <button type="button" class="mcp-mini" onclick="copyMcpToken()">
               Copy
             </button>
-            <button type="button" class="mcp-mini" onclick="rotateMcpToken()">
-              Rotate
+            <button
+              type="button"
+              class="mcp-mini"
+              onclick="rotateMcpToken()"
+              title="Issues a new token and disconnects every connected agent"
+            >
+              Rotate &amp; disconnect
             </button>
           </div>
           <div class="mcp-row">
@@ -1908,9 +1918,9 @@
             <span id="mcp-copy-out" class="mcp-test-out"></span>
           </div>
           <div class="detail-empty">
-            After enabling or rotating, already-open agent sessions must
-            reconnect. The panel only shows the full token right after an
-            enable or rotate — otherwise rotate again to get a fresh one.
+            Reveal shows the existing token without changing it, even after a
+            browser reload. Rotate issues a new token and disconnects every
+            connected agent — only use it when the token is compromised.
           </div>
         </div>
       </div>
@@ -3978,6 +3988,8 @@
           tokenEl.textContent =
             (mcpRevealed && mcpToken) || mcpState.token_masked || "—";
         }
+        const revealBtn = document.getElementById("mcp-reveal-btn");
+        if (revealBtn) revealBtn.textContent = mcpRevealed ? "Hide" : "Reveal";
         const snippet = mcpSnippet();
         const snippetEl = document.getElementById("mcp-snippet");
         if (snippetEl) snippetEl.textContent = snippet.text;
@@ -4032,22 +4044,33 @@
         }
       }
 
-      function revealMcpToken() {
-        if (!mcpToken) {
-          alert(
-            "The full token is only shown right after enabling or rotating. Rotate to get a fresh one.",
-          );
+      async function revealMcpToken() {
+        if (mcpToken && mcpRevealed) {
+          mcpRevealed = false;
+          renderMcpState();
           return;
         }
-        mcpRevealed = !mcpRevealed;
-        renderMcpState();
+        try {
+          const r = await fetch("/api/mcp/reveal", { method: "POST" });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            alert(body.error || "Reveal failed");
+            return;
+          }
+          mcpToken = body.token || "";
+          mcpRevealed = !!mcpToken;
+          renderMcpState();
+        } catch (e) {
+          alert("Cannot reach the server");
+        }
       }
 
       async function copyMcpToken() {
+        if (!mcpToken) await revealMcpToken();
         const value = mcpToken;
         const out = document.getElementById("mcp-copy-out");
         if (!value) {
-          if (out) out.textContent = "Rotate first to get a copyable token";
+          if (out) out.textContent = "Nothing to copy — enable MCP first";
           return;
         }
         try {
@@ -4071,8 +4094,9 @@
       async function testMcp() {
         const out = document.getElementById("mcp-test-out");
         if (!out) return;
+        if (!mcpToken) await revealMcpToken();
         if (!mcpToken) {
-          out.textContent = "Rotate to get a fresh token, then test";
+          out.textContent = "Enable MCP first, then test";
           return;
         }
         out.textContent = "Testing…";

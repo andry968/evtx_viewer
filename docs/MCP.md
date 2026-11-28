@@ -26,8 +26,10 @@ MCP is **off by default**. Nothing listens on `/mcp` until you turn it on.
    ready-to-paste config per client.
 3. Pick a tab, **Copy config**, paste it into that client's config file.
 
-The full token is shown only right after **enable** or **rotate**; afterwards it
-is masked. **Rotate** issues a new token and immediately invalidates the old one.
+The token is persisted, so a server restart does **not** change it. The panel
+always shows it masked first — click **Reveal** to see the existing token
+without changing it, **Hide** to mask it again. **Rotate & disconnect** issues a
+new token and immediately invalidates the old one — only use it if the token leaked.
 
 ### Configuration
 
@@ -207,9 +209,12 @@ forensic reporting; use MCP for reading and triage.
   DNS-rebinding tricks.
 - **Off looks absent.** Disabled → `404`; wrong or missing token → `401` with
   `WWW-Authenticate: Bearer realm="evtx-viewer"`; foreign `Origin` → `403`.
-- **Control endpoints are CSRF-checked.** `/api/mcp/enable`, `/disable` and
-  `/rotate` apply the same Origin rule, so a hostile page cannot switch the
-  gateway on.
+- **Control endpoints are CSRF-checked.** `/api/mcp/enable`, `/disable`,
+  `/rotate` and `/reveal` apply the same Origin rule, so a hostile page cannot
+  switch the gateway on or read its token.
+- **Reveal is non-destructive.** `/api/mcp/reveal` returns the persisted token
+  without generating a new one and without dropping sessions. It exists because
+  the browser keeps only a masked token after reload.
 - **Disable and rotate end sessions.** Both drop every issued MCP session id; the
   next request with an old `Mcp-Session-Id` gets `400` and the agent must
   `initialize` again. Also disconnect the client: an already-open SSE stream may
