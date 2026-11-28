@@ -24,7 +24,7 @@ directly in the browser:
 - **Narrow it** — one search box with structured filters, free text, negation, regex.
 - **Read one record** — normalized fields, EventData, and the original XML.
 - **Get help reading it** — an optional MCP server lets a local agent triage the
-  session with 13 read-only tools, a findings-rule engine, and an event-ID catalog.
+  session with 14 read-only tools, a findings-rule engine, and an event-ID catalog.
 
 Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting.
 
@@ -76,7 +76,8 @@ PORT=8080 ./run.sh      # another port
 
 > Do not run with `sudo`. The app only reads the file you upload and binds a local port.
 
-Open <http://localhost:5000> and drop a `.evtx` file onto the page.
+Open <http://localhost:5000> and drop a `.evtx` file onto the page. The server
+prints a banner with the exact URL to copy, so you do not have to guess the port.
 
 ---
 
@@ -134,10 +135,11 @@ is only for a leaked token — it invalidates every connected agent.
 }
 ```
 
-An agent gets 13 read-only tools (search, findings, neighbours, failed-logon
-bursts, per-user logons, parse health, …), session and catalog resources, and
-three guided prompts. Everything taken from the log is sanitised and marked
-`untrusted: true`, so it cannot pose as instructions.
+An agent gets 14 read-only tools (search, findings, neighbours, logon pairs and
+per-user logons via `get_logons`, timeline and parse health via `get_summary`, …),
+session and catalog resources, and three guided prompts. Everything taken from
+the log is sanitised and marked `untrusted: true`, so it cannot pose as
+instructions.
 
 Full reference, security model and client snippets: [docs/MCP.md](docs/MCP.md).
 

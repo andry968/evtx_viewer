@@ -8,7 +8,7 @@
       "title": "Failed logon burst",
       "priority": "high",
       "event_ids": [4625],
-      "conditions": [{ "field": "IpAddress", "op": "exists_nonempty" }],
+      "conditions": [],
       "group_by": ["TargetUserName", "IpAddress"],
       "window_seconds": 300,
       "min_count": 5,

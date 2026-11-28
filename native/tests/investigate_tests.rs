@@ -1,4 +1,4 @@
-//! Investigation helpers: neighbours, failed-logon bursts and user timelines.
+//! Investigation helpers: neighbours and user logon timelines.
 
 mod common;
 
@@ -22,20 +22,6 @@ fn traffic(n: i64, step: i64) -> Vec<Event> {
             )
         })
         .collect()
-}
-
-fn failed_logon(record_id: &str, ts: i64, user: &str, ip: &str) -> Event {
-    event(
-        record_id,
-        4625,
-        Level::Information,
-        ts,
-        "Microsoft-Windows-Security-Auditing",
-        "Security",
-        "DC01",
-        "An account failed to log on",
-        &[("TargetUserName", user), ("IpAddress", ip)],
-    )
 }
 
 #[test]
@@ -127,64 +113,6 @@ fn neighbors_reject_unknown_or_untimed_records() {
     untimed.ts = None;
     let data = session(vec![untimed]);
     assert!(investigate::neighbors(&data, "1", 300, 20, 20).is_err());
-}
-
-#[test]
-fn failed_logon_bursts_group_by_user_and_ip() {
-    let mut events: Vec<Event> = (0..6)
-        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i * 10, "alice", "10.0.0.9"))
-        .collect();
-    events.extend(
-        (0..6).map(|i| failed_logon(&format!("{}", i + 100), 1_000 + i * 10, "bob", "10.0.0.7")),
-    );
-
-    let bursts = investigate::failed_logon_bursts(&events, 300, 5);
-    assert_eq!(bursts.len(), 2);
-    assert_eq!(bursts[0].count, 6);
-    assert_eq!(bursts[0].record_ids.len(), 6);
-    assert!(!bursts[0].evidence_truncated);
-    assert_eq!(bursts[0].first_ts, Some(1_000));
-    assert_eq!(bursts[0].last_ts, Some(1_050));
-
-    let users: Vec<&str> = bursts.iter().map(|b| b.user.as_str()).collect();
-    assert!(users.contains(&"alice") && users.contains(&"bob"));
-}
-
-#[test]
-fn failed_logon_bursts_ignore_sparse_and_unrelated_events() {
-    let sparse: Vec<Event> = (0..6)
-        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i * 500, "alice", "10.0.0.9"))
-        .collect();
-    assert!(investigate::failed_logon_bursts(&sparse, 300, 5).is_empty());
-
-    let mut unrelated = sparse;
-    unrelated.push(event(
-        "50",
-        4624,
-        Level::Information,
-        1_100,
-        "src",
-        "Security",
-        "DC01",
-        "successful logon",
-        &[("TargetUserName", "alice"), ("IpAddress", "10.0.0.9")],
-    ));
-    assert!(investigate::failed_logon_bursts(&unrelated, 300, 5).is_empty());
-}
-
-#[test]
-fn failed_logon_bursts_cap_evidence_and_floor_min_count() {
-    let events: Vec<Event> = (0..25)
-        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i, "alice", "10.0.0.9"))
-        .collect();
-    let bursts = investigate::failed_logon_bursts(&events, 300, 5);
-    assert_eq!(bursts[0].count, 25);
-    assert_eq!(bursts[0].record_ids.len(), investigate::MAX_EVIDENCE);
-    assert!(bursts[0].evidence_truncated);
-
-    // min_count 1 is floored to 2: a single failure is not a burst.
-    let single = vec![failed_logon("1", 1_000, "alice", "10.0.0.9")];
-    assert!(investigate::failed_logon_bursts(&single, 300, 1).is_empty());
 }
 
 #[test]

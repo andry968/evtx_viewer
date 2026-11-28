@@ -23,6 +23,18 @@ use crate::sanitize;
 pub const BUNDLED_JSON: &str = include_str!("../data/findings.json");
 pub const MAX_FINDINGS: usize = 100;
 pub const MAX_EVIDENCE: usize = 20;
+pub const MAX_WINDOW_SECONDS: i64 = 86_400;
+/// A windowed rule only makes sense with at least two events inside the window.
+pub const MIN_BURST_COUNT: usize = 2;
+
+/// Per-call overrides for the windowed rules. `find_findings` exposes them so
+/// the old `failed_logon_bursts` query is answerable by the one evaluator here,
+/// instead of a second burst implementation that could drift.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overrides {
+    pub window_seconds: Option<i64>,
+    pub min_count: Option<usize>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +172,18 @@ pub fn evaluate(
     only_rules: Option<&[String]>,
     min_priority: Option<Priority>,
 ) -> Vec<Finding> {
+    evaluate_with(events, only_rules, min_priority, Overrides::default())
+}
+
+/// `evaluate` plus per-call window/count overrides. The overrides apply only to
+/// rules that already have a window (`window_seconds > 0`); single-event rules
+/// are unaffected.
+pub fn evaluate_with(
+    events: &[Event],
+    only_rules: Option<&[String]>,
+    min_priority: Option<Priority>,
+    overrides: Overrides,
+) -> Vec<Finding> {
     let mut order: Vec<u32> = (0..events.len() as u32).collect();
     order.sort_by_key(|&i| {
         let event = &events[i as usize];
@@ -178,6 +202,15 @@ pub fn evaluate(
                 continue;
             }
         }
+
+        let window_seconds = match overrides.window_seconds {
+            Some(window) if rule.window_seconds > 0 => window.clamp(1, MAX_WINDOW_SECONDS),
+            _ => rule.window_seconds,
+        };
+        let min_count = match overrides.min_count {
+            Some(count) if rule.window_seconds > 0 => count.max(MIN_BURST_COUNT),
+            _ => rule.min_count,
+        };
 
         let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
         for &idx in &order {
@@ -201,15 +234,15 @@ pub fn evaluate(
         }
 
         for idxs in groups.into_values() {
-            let (window, count) = if rule.window_seconds > 0 && rule.min_count > 1 {
-                match densest_window(events, &idxs, rule.window_seconds) {
+            let (window, count) = if window_seconds > 0 && min_count > 1 {
+                match densest_window(events, &idxs, window_seconds) {
                     Some(found) => found,
                     None => continue,
                 }
             } else {
                 (idxs.clone(), idxs.len())
             };
-            if count < rule.min_count {
+            if count < min_count {
                 continue;
             }
 
@@ -235,7 +268,7 @@ pub fn evaluate(
                 .collect();
             let evidence_truncated = window_events.len() > evidence.len();
 
-            let summary = summarise(rule, count, &group, first_ts, last_ts);
+            let summary = summarise(rule, count, &group, first_ts, last_ts, window_seconds);
             findings.push(Finding {
                 rule_id: rule.id.clone(),
                 title: rule.title.clone(),
@@ -321,6 +354,7 @@ fn summarise(
     group: &[(String, String)],
     first_ts: Option<i64>,
     last_ts: Option<i64>,
+    window_seconds: i64,
 ) -> String {
     let mut out = format!(
         "{count} matching event{} for rule {}",
@@ -345,8 +379,8 @@ fn summarise(
         (Some(first), _) => out.push_str(&format!(" at {} UTC", fmt_ts(first))),
         _ => {}
     }
-    if rule.window_seconds > 0 {
-        out.push_str(&format!(" inside a {}s window", rule.window_seconds));
+    if window_seconds > 0 {
+        out.push_str(&format!(" inside a {}s window", window_seconds));
     }
     out
 }

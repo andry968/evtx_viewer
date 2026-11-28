@@ -10,16 +10,11 @@ use rmcp::schemars;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::findings::densest_window;
 use crate::model::{Event, SessionData, Untrusted};
 use crate::sanitize;
 
 pub const MAX_NEIGHBORS: usize = 40;
-pub const MAX_BURSTS: usize = 100;
-pub const MAX_EVIDENCE: usize = 20;
 pub const MAX_USER_LOGONS: usize = 200;
-pub const MAX_BURST_WINDOW: i64 = 86_400;
-pub const MIN_BURST_COUNT: usize = 2;
 const MESSAGE_CAP: usize = 2000;
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -128,82 +123,6 @@ pub fn neighbors(
         events,
         truncated,
     })
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct BurstGroup {
-    pub user: String,
-    pub ip: String,
-    pub count: usize,
-    pub first_ts: Option<i64>,
-    pub last_ts: Option<i64>,
-    pub first_time: String,
-    pub last_time: String,
-    pub record_ids: Vec<String>,
-    pub evidence_truncated: bool,
-}
-
-/// Failed logons (4625) grouped by user + source address, keeping only groups
-/// whose densest window reaches `min_count`.
-pub fn failed_logon_bursts(
-    events: &[Event],
-    window_seconds: i64,
-    min_count: usize,
-) -> Vec<BurstGroup> {
-    let window = window_seconds.clamp(1, MAX_BURST_WINDOW);
-    let min_count = min_count.max(MIN_BURST_COUNT);
-
-    let mut order: Vec<u32> = (0..events.len() as u32)
-        .filter(|&i| events[i as usize].ts.is_some())
-        .collect();
-    order.sort_by_key(|&i| events[i as usize].ts.unwrap_or(0));
-
-    let mut groups: HashMap<(String, String), Vec<u32>> = HashMap::new();
-    for &i in &order {
-        let event = &events[i as usize];
-        if event.event_id != 4625 {
-            continue;
-        }
-        let user = event.data_get("TargetUserName").unwrap_or("").to_string();
-        let ip = event.data_get("IpAddress").unwrap_or("").to_string();
-        groups.entry((user, ip)).or_default().push(i);
-    }
-
-    let mut bursts: Vec<BurstGroup> = Vec::new();
-    for ((user, ip), idxs) in groups {
-        let Some((window_idxs, count)) = densest_window(events, &idxs, window) else {
-            continue;
-        };
-        if count < min_count {
-            continue;
-        }
-        let first = &events[window_idxs[0] as usize];
-        let last = &events[*window_idxs.last().expect("non-empty window") as usize];
-        let record_ids: Vec<String> = window_idxs
-            .iter()
-            .take(MAX_EVIDENCE)
-            .map(|&i| events[i as usize].record_id.clone())
-            .collect();
-        bursts.push(BurstGroup {
-            user: sanitize::clean(&user),
-            ip: sanitize::clean(&ip),
-            count,
-            first_ts: first.ts,
-            last_ts: last.ts,
-            first_time: first.time.clone(),
-            last_time: last.time.clone(),
-            evidence_truncated: window_idxs.len() > record_ids.len(),
-            record_ids,
-        });
-    }
-
-    bursts.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then_with(|| a.first_ts.unwrap_or(0).cmp(&b.first_ts.unwrap_or(0)))
-    });
-    bursts.truncate(MAX_BURSTS);
-    bursts
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

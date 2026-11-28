@@ -187,3 +187,86 @@ fn every_finding_names_its_group_and_reason() {
     assert_eq!(burst.first_time, "1970-01-01 00:16:40");
     assert_eq!(burst.last_time, "1970-01-01 00:17:20");
 }
+
+#[test]
+fn overrides_floor_the_count_and_ignore_unrelated_events() {
+    let rules = vec!["failed_logon_burst".to_string()];
+    let overrides = findings::Overrides {
+        window_seconds: Some(300),
+        min_count: Some(1),
+    };
+
+    // min_count 1 is floored to 2: a single failure is not a burst.
+    let single = vec![failed_logon("1", 1_000, "alice", "10.0.0.9")];
+    let found = findings::evaluate_with(&single, Some(&rules), None, overrides);
+    assert!(found.is_empty());
+
+    let mut events: Vec<Event> = (0..5)
+        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i * 10, "alice", "10.0.0.9"))
+        .collect();
+    events.push(event(
+        "50",
+        4624,
+        Level::Information,
+        1_010,
+        "src",
+        "Security",
+        "DC01",
+        "successful logon",
+        &[("TargetUserName", "alice"), ("IpAddress", "10.0.0.9")],
+    ));
+    let found = findings::evaluate_with(&events, Some(&rules), None, overrides);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].count, 5,
+        "4624 is not part of a failed-logon burst"
+    );
+}
+
+#[test]
+fn a_burst_without_a_source_address_still_fires() {
+    let events: Vec<Event> = (0..5)
+        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i * 10, "alice", ""))
+        .collect();
+    let found = findings::evaluate(&events, None, None);
+    let burst = found
+        .iter()
+        .find(|f| f.rule_id == "failed_logon_burst")
+        .expect("five failures in 40s must fire even without an IP");
+    assert_eq!(
+        burst.group,
+        [
+            ("TargetUserName".to_string(), "alice".to_string()),
+            ("IpAddress".to_string(), String::new()),
+        ]
+    );
+}
+
+#[test]
+fn separate_accounts_and_sources_become_separate_findings() {
+    let mut events: Vec<Event> = (0..6)
+        .map(|i| failed_logon(&format!("{}", i + 1), 1_000 + i * 10, "alice", "10.0.0.9"))
+        .collect();
+    events.extend(
+        (0..6).map(|i| failed_logon(&format!("{}", i + 100), 1_000 + i * 10, "bob", "10.0.0.7")),
+    );
+    let found = findings::evaluate(&events, None, None);
+    let bursts: Vec<_> = found
+        .iter()
+        .filter(|f| f.rule_id == "failed_logon_burst")
+        .collect();
+    assert_eq!(bursts.len(), 2);
+    assert_eq!(bursts[0].count, 6);
+    assert_eq!(bursts[0].evidence.len(), 6);
+    let users: Vec<&str> = bursts
+        .iter()
+        .map(|f| {
+            f.group
+                .iter()
+                .find(|(key, _)| key == "TargetUserName")
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("")
+        })
+        .collect();
+    assert!(users.contains(&"alice") && users.contains(&"bob"));
+}

@@ -44,23 +44,27 @@ The token is never written to stdout or stderr.
 
 ## Tools
 
-All 13 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
+All 14 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
+`get_logons` supersedes the two old logon tools, and `get_summary` now covers
+timeline ranges and parse health; the old names remain as deprecated aliases for
+one release so existing clients keep working.
 
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_sessions` | — | Every loaded session, newest first: id, file label, event count, parse errors, first/last timestamp, status. Capped at 500 rows; `total` and `truncated` say when more exist |
-| `get_summary` | `session_id` | Totals, parse issues, level counts, top sources, top event IDs (with catalog titles and triage priority), timeline |
+| `get_summary` | `session_id`, `from`, `to`, `include_health` | Totals, parse issues, level counts, top sources, top event IDs (with catalog titles and triage priority), timeline. `from`/`to` recompute the timeline; `include_health` adds `chunks_total`, `chunks_failed`, `parsed_events` and the issue sample |
 | `search_events` | `session_id` + filters, `page`, `per_page` | Filtered, paged events (default 50, max 200 per page) |
 | `search_across_sessions` | `session_ids` + filters, `per_session_limit` | One filter set over several sessions. Rows carry `session_id`; `per_session` reports matches vs rows returned per session. 200 rows total, 50 per session by default. No paging or sort |
 | `get_event` | `session_id`, `record_id`, `include_xml` | One record: normalized fields, `data`, catalog reference, optional `raw_xml` (max 20 000 chars) |
-| `get_logon_sessions` | `session_id`, `limit` | 4624/4634 pairs with paired/open counts (max 200) |
-| `get_timeline` | `session_id`, `from`, `to` | Pre-computed histogram, or recomputed for a range |
+| `get_logons` | `session_id`, `user?`, `limit` | Without `user`: 4624/4634 pairs with paired/open counts. With `user`: that account's timeline paired by logon id — `closed`, `still_open`, `matched`, `unmatched`; newest first, max 200 |
+| `get_logon_sessions` *(deprecated)* | `session_id`, `limit` | Same payload as `get_logons` without `user` (max 200) |
+| `get_timeline` *(deprecated)* | `session_id`, `from`, `to` | Same timeline as `get_summary` with `from`/`to` |
 | `lookup_event_ids` | `ids` (max 50), `channel` | Catalog entries; unknown ids come back in `unknown_ids` |
-| `find_findings` | `session_id`, `rule_ids`, `min_priority` | Rule hits, highest priority first, max 100 |
+| `find_findings` | `session_id`, `rule_ids`, `min_priority`, `window_seconds`, `min_count` | Rule hits, highest priority first, max 100. `window_seconds` / `min_count` override the bundled window for windowed rules |
 | `neighbors` | `session_id`, `record_id`, `window_seconds`, `before`, `after` | Events around one record, chronological, with `distance_seconds`; 40 events total |
-| `failed_logon_bursts` | `session_id`, `window_seconds`, `min_count` | 4625 failures grouped by account + source whose densest window reaches `min_count` (default 5, floor 2); max 100 groups |
-| `logons_for_user` | `session_id`, `user`, `limit` | One account's 4624/4634 timeline paired by logon id: `closed`, `still_open`, `matched`, `unmatched`; newest first, max 200 |
-| `get_parse_health` | `session_id` | `errors`, `chunks_total`, `chunks_failed`, `parsed_events`, up to 200 sampled `parse_issues` |
+| `failed_logon_bursts` *(deprecated)* | `session_id`, `window_seconds`, `min_count` | Same `failed_logon_burst` finding as `find_findings` with `rule_ids: ["failed_logon_burst"]`; max 100 groups |
+| `logons_for_user` *(deprecated)* | `session_id`, `user`, `limit` | Same payload as `get_logons` with `user` (max 200) |
+| `get_parse_health` *(deprecated)* | `session_id` | Same payload as `get_summary` with `include_health: true` |
 
 Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
 (accepts a number, a string, or an array), `source`, `computer`, `channel`,
@@ -118,7 +122,7 @@ capped at 120 characters before they are interpolated.
 | Prompt | Arguments | Asks the agent to |
 |---|---|---|
 | `triage_session` | `session_id` | Summary → findings by priority → catalog lookup for every id → neighbours around the most interesting record, quoting record ids |
-| `investigate_user` | `session_id`, `user` | `logons_for_user`, `failed_logon_bursts`, `search_events user:…`, and the findings naming that account |
+| `investigate_user` | `session_id`, `user` | `get_logons` for the account, `find_findings` for the failed-logon burst, `search_events user:…`, and the findings naming that account |
 | `explain_event` | `id`, optional `channel` | Read the catalog entry; if the id is not catalogued, say so and do not invent titles, levels or ATT&CK mappings |
 
 ## Findings rules
@@ -132,7 +136,7 @@ evaluated by `native/src/findings.rs`. A rule is data, not code:
   "title": "Failed logon burst",
   "priority": "high",
   "event_ids": [4625],
-  "conditions": [{ "field": "IpAddress", "op": "exists_nonempty" }],
+  "conditions": [],
   "group_by": ["TargetUserName", "IpAddress"],
   "window_seconds": 300,
   "min_count": 5,
@@ -146,6 +150,9 @@ evaluated by `native/src/findings.rs`. A rule is data, not code:
 - `window_seconds: 0` means "one finding per matched group" (single-event rules).
 - Burst rules report the **densest** window that reaches `min_count`, so `count`
   is the number of events in that window, not in the whole file.
+- `window_seconds` / `min_count` on `find_findings` override the bundled values
+  for windowed rules only (`min_count` is floored at 2), so the old
+  `failed_logon_bursts` query is one evaluator call, not a second implementation.
 - Every finding names its window, group values and up to 20 record ids.
 
 Twelve rules ship today: failed-logon and Kerberos pre-auth bursts, account
