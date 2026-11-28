@@ -15,10 +15,8 @@ pub const CSV_COLUMNS: [&str; 9] = [
 ];
 
 fn field(out: &mut String, value: &str) {
-    let needs_quotes = value.contains(',')
-        || value.contains('"')
-        || value.contains('\n')
-        || value.contains('\r');
+    let needs_quotes =
+        value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r');
     if !needs_quotes {
         out.push_str(value);
         return;

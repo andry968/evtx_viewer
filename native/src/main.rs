@@ -3,14 +3,7 @@
 //! Serves the single-page UI and every API endpoint the old Flask app exposed,
 //! with the parsing and indexing done natively.
 
-mod config;
-mod csvout;
-mod logon;
-mod mcp;
-mod model;
-mod parse;
-mod query;
-mod timeline;
+use evtx_viewer::{catalog, config, csvout, logon, mcp, model, parse, query};
 
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
@@ -18,7 +11,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -31,8 +24,7 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
 use crate::model::{
-    security_label, DetailOut, EventsOut, LogonReport, RowOut, Session, Status, SummaryOut,
-    TopEventId,
+    DetailOut, EventsOut, LogonReport, ParseIssue, RowOut, Session, Status, SummaryOut, TopEventId,
 };
 
 const UPLOAD_DIR: &str = "/tmp/evtx_uploads";
@@ -43,6 +35,7 @@ struct AppState {
     sessions: mcp::Sessions,
     root: Arc<PathBuf>,
     mcp: Arc<mcp::McpControl>,
+    catalog: &'static catalog::Catalog,
 }
 
 // ---------------------------------------------------------------------------
@@ -72,7 +65,7 @@ fn run_parse(session: Arc<Session>) {
                 st.percent = Some(99);
                 st.parsed = count;
             }
-            let data = parse::finalize(out.events, out.errors, &session.path);
+            let data = parse::finalize(out.events, out.stats, &session.path);
             let mut st = session.state.write().unwrap();
             st.data = Some(Arc::new(data));
             st.parsed = count;
@@ -123,7 +116,13 @@ async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Resp
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
         let filepath = FsPath::new(UPLOAD_DIR).join(format!("{session_id}.evtx"));
-        let mut out = match tokio::fs::File::create(&filepath).await {
+        // `create_new` refuses to reuse an existing path, and the file is only
+        // readable by this user for as long as it lives.
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut out = match options.open(&filepath).await {
             Ok(f) => f,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
@@ -186,6 +185,10 @@ struct StatusOut {
     phase: &'static str,
     engine: &'static str,
     error: String,
+    /// Number of parse problems, including those beyond the kept sample.
+    parse_error_count: u64,
+    /// First `MAX_PARSE_ISSUES` problems, so a broken record is diagnosable.
+    parse_issues: Vec<ParseIssue>,
 }
 
 async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -198,6 +201,10 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Respon
         Status::Done => ("done", st.data.as_ref().map(|d| d.len()).unwrap_or(0)),
         Status::Error => ("error", 0),
     };
+    let (parse_error_count, parse_issues) = match st.data.as_ref() {
+        Some(data) => (data.errors, data.parse_issues.clone()),
+        None => (0, Vec::new()),
+    };
     Json(StatusOut {
         status,
         total,
@@ -206,10 +213,15 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> Respon
         phase: st.phase,
         engine: "rust",
         error: st.error.clone(),
+        parse_error_count,
+        parse_issues,
     })
     .into_response()
 }
 
+// The error side is a ready-to-return axum response; boxing it would only add an
+// allocation on a path that is already the slow (error) case.
+#[allow(clippy::result_large_err)]
 fn ready(state: &AppState, id: &str) -> Result<Arc<Session>, Response> {
     let Some(session) = get_session(state, id) else {
         return Err(err(StatusCode::NOT_FOUND, "Not ready"));
@@ -232,10 +244,17 @@ async fn summary(State(state): State<AppState>, Path(id): Path<String>) -> Respo
     let top_event_ids = data
         .top_event_ids
         .iter()
-        .map(|(id, count)| TopEventId {
-            id: *id,
-            count: *count,
-            label: security_label(*id).unwrap_or(""),
+        .map(|(id, count)| {
+            let entry = state.catalog.lookup_any(*id);
+            TopEventId {
+                id: *id,
+                count: *count,
+                label: entry.map(|e| e.title.as_str()).unwrap_or(""),
+                category: entry.map(|e| e.category.as_str()).unwrap_or(""),
+                triage_priority: entry
+                    .map(|e| e.triage_priority.as_str())
+                    .unwrap_or("unknown"),
+            }
         })
         .collect();
 
@@ -250,7 +269,13 @@ async fn summary(State(state): State<AppState>, Path(id): Path<String>) -> Respo
     .into_response()
 }
 
-fn int_param(params: &HashMap<String, String>, name: &str, default: usize, min: usize, max: usize) -> usize {
+fn int_param(
+    params: &HashMap<String, String>,
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> usize {
     match params.get(name).and_then(|v| v.parse::<i64>().ok()) {
         Some(v) => (v.clamp(min as i64, max as i64)) as usize,
         None => default,
@@ -313,7 +338,10 @@ async fn event_detail(
         return err(StatusCode::NOT_FOUND, "Not found");
     };
 
-    let raw_xml = parse::render_record(&data.filepath, ev.chunk, ev.rec_no).unwrap_or_default();
+    let (raw_xml, raw_xml_error) = match parse::render_record(&data.filepath, ev.chunk, ev.rec_no) {
+        Ok(xml) => (xml, None),
+        Err(e) => (String::new(), Some(e)),
+    };
 
     Json(DetailOut {
         record_id: &ev.record_id,
@@ -329,6 +357,7 @@ async fn event_detail(
         data: model::OrderedMap(&ev.data),
         notable: ev.notable,
         raw_xml,
+        raw_xml_error,
     })
     .into_response()
 }
@@ -396,7 +425,25 @@ async fn mcp_status(State(state): State<AppState>) -> Response {
     Json(state.mcp.status()).into_response()
 }
 
-async fn mcp_enable(State(state): State<AppState>) -> Response {
+/// The control endpoints change state, so they get the same Origin rule as
+/// `/mcp`: a hostile page on `127.0.0.1:5000` must not be able to toggle the
+/// agent gateway. Requests without `Origin` (curl, tests) are allowed.
+fn cross_origin(headers: &HeaderMap, control: &mcp::McpControl) -> bool {
+    !control.origin_allowed(headers)
+}
+
+fn forbidden_origin() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error": "cross-origin request rejected"})),
+    )
+        .into_response()
+}
+
+async fn mcp_enable(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if cross_origin(&headers, &state.mcp) {
+        return forbidden_origin();
+    }
     if let Some(reason) = state.mcp.blocked_reason {
         return (
             StatusCode::CONFLICT,
@@ -415,13 +462,21 @@ async fn mcp_enable(State(state): State<AppState>) -> Response {
     Json(json!({"enabled": true, "url": state.mcp.url(), "token": token})).into_response()
 }
 
-async fn mcp_disable(State(state): State<AppState>) -> Response {
+async fn mcp_disable(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if cross_origin(&headers, &state.mcp) {
+        return forbidden_origin();
+    }
     state.mcp.set_enabled(false);
+    // Existing SSE streams would otherwise keep reading the logs.
+    state.mcp.clear_sessions();
     persist_mcp(&state);
     Json(json!({"enabled": false})).into_response()
 }
 
-async fn mcp_rotate(State(state): State<AppState>) -> Response {
+async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if cross_origin(&headers, &state.mcp) {
+        return forbidden_origin();
+    }
     if let Some(reason) = state.mcp.blocked_reason {
         return (
             StatusCode::CONFLICT,
@@ -431,6 +486,9 @@ async fn mcp_rotate(State(state): State<AppState>) -> Response {
     }
     let token = config::generate_token();
     state.mcp.set_token(token.clone());
+    // A new token means new sessions: every session id issued under the old one
+    // is dropped, so a leaked token cannot keep an established stream alive.
+    state.mcp.clear_sessions();
     persist_mcp(&state);
     Json(json!({"enabled": state.mcp.is_enabled(), "url": state.mcp.url(), "token": token}))
         .into_response()
@@ -448,7 +506,7 @@ async fn mcp_entry(
     if !state.mcp.token_ok(req.headers()) {
         return (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-viewer\"")],
             Json(json!({"error": "invalid or missing MCP token"})),
         )
             .into_response();
@@ -456,7 +514,75 @@ async fn mcp_entry(
     if !state.mcp.origin_allowed(req.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    service.handle(req).await.map(Body::new).into_response()
+    // A session id from before a disable/rotate is no longer valid; the agent
+    // has to run `initialize` again (that request carries no session header).
+    if !state.mcp.session_allowed(req.headers()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-viewer\"")],
+            Json(json!({
+                "error": "unknown or expired MCP session; disconnect and initialize again"
+            })),
+        )
+            .into_response();
+    }
+
+    let response = service.handle(req).await.map(Body::new).into_response();
+    if let Some(id) = response
+        .headers()
+        .get(mcp::SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        state.mcp.note_session(id);
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+fn new_mcp_service(
+    sessions: &mcp::Sessions,
+) -> Arc<StreamableHttpService<mcp::EvtxMcp, LocalSessionManager>> {
+    let sessions = Arc::clone(sessions);
+    Arc::new(
+        StreamableHttpService::<mcp::EvtxMcp, LocalSessionManager>::new(
+            move || Ok(mcp::EvtxMcp::new(Arc::clone(&sessions))),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        ),
+    )
+}
+
+fn build_app(
+    state: AppState,
+    mcp_service: Arc<StreamableHttpService<mcp::EvtxMcp, LocalSessionManager>>,
+) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/upload", post(upload))
+        .route("/status/{id}", get(status))
+        .route("/summary/{id}", get(summary))
+        .route("/events/{id}", get(events))
+        .route("/event_detail/{id}/{rid}", get(event_detail))
+        .route("/logon_sessions/{id}", get(logon_sessions))
+        .route("/export/{id}", get(export_csv))
+        .route("/api/mcp/status", get(mcp_status))
+        .route("/api/mcp/enable", post(mcp_enable))
+        .route("/api/mcp/disable", post(mcp_disable))
+        .route("/api/mcp/rotate", post(mcp_rotate))
+        .route(
+            "/mcp",
+            any(move |State(state): State<AppState>, req: Request| {
+                let service = Arc::clone(&mcp_service);
+                async move { mcp_entry(state, service, req).await }
+            }),
+        )
+        // Event logs are routinely hundreds of MB; the upload is streamed to
+        // disk, so the default 2 MB extractor limit does not apply here.
+        .layer(DefaultBodyLimit::disable())
+        .with_state(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -517,43 +643,11 @@ async fn main() {
             blocked_reason,
             port,
         )),
+        catalog: catalog::Catalog::bundled(),
     };
 
-    let mcp_service = Arc::new(StreamableHttpService::<mcp::EvtxMcp, LocalSessionManager>::new(
-        {
-            let sessions = Arc::clone(&state.sessions);
-            move || Ok(mcp::EvtxMcp::new(Arc::clone(&sessions)))
-        },
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default(),
-    ));
-
-    let app = Router::new()
-        .route("/", get(index))
-        .route("/upload", post(upload))
-        .route("/status/{id}", get(status))
-        .route("/summary/{id}", get(summary))
-        .route("/events/{id}", get(events))
-        .route("/event_detail/{id}/{rid}", get(event_detail))
-        .route("/logon_sessions/{id}", get(logon_sessions))
-        .route("/export/{id}", get(export_csv))
-        .route("/api/mcp/status", get(mcp_status))
-        .route("/api/mcp/enable", post(mcp_enable))
-        .route("/api/mcp/disable", post(mcp_disable))
-        .route("/api/mcp/rotate", post(mcp_rotate))
-        .route(
-            "/mcp",
-            any(
-                move |State(state): State<AppState>, req: Request| {
-                    let service = Arc::clone(&mcp_service);
-                    async move { mcp_entry(state, service, req).await }
-                },
-            ),
-        )
-        // Event logs are routinely hundreds of MB; the upload is streamed to
-        // disk, so the default 2 MB extractor limit does not apply here.
-        .layer(DefaultBodyLimit::disable())
-        .with_state(state);
+    let mcp_service = new_mcp_service(&state.sessions);
+    let app = build_app(state, mcp_service);
 
     let addr = format!("{host}:{port}");
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -567,5 +661,151 @@ async fn main() {
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_state(enabled: bool) -> AppState {
+        AppState {
+            sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            root: Arc::new(PathBuf::from(".")),
+            mcp: Arc::new(mcp::McpControl::new(
+                enabled,
+                "evtx_testtoken".to_string(),
+                None,
+                5000,
+            )),
+            catalog: catalog::Catalog::bundled(),
+        }
+    }
+
+    fn test_app(state: AppState) -> Router {
+        let service = new_mcp_service(&state.sessions);
+        build_app(state, service)
+    }
+
+    fn request(
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+    ) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mcp_off_looks_absent() {
+        let app = test_app(test_state(false));
+        let response = app
+            .oneshot(request("POST", "/mcp", Some("evtx_testtoken"), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn mcp_without_token_is_401_with_challenge() {
+        let app = test_app(test_state(true));
+        let response = app
+            .oneshot(request("POST", "/mcp", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let challenge = response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(challenge.contains("Bearer"), "challenge was {challenge:?}");
+        assert!(challenge.contains("realm=\"evtx-viewer\""));
+    }
+
+    #[tokio::test]
+    async fn mcp_with_wrong_token_is_401() {
+        let app = test_app(test_state(true));
+        let response = app
+            .oneshot(request("POST", "/mcp", Some("evtx_wrong"), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn mcp_with_foreign_origin_is_403() {
+        let app = test_app(test_state(true));
+        let response = app
+            .oneshot(request(
+                "POST",
+                "/mcp",
+                Some("evtx_testtoken"),
+                Some("http://evil.example"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn control_endpoints_reject_cross_origin_posts() {
+        for uri in ["/api/mcp/enable", "/api/mcp/disable", "/api/mcp/rotate"] {
+            let app = test_app(test_state(true));
+            let response = app
+                .oneshot(request("POST", uri, None, Some("http://evil.example")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn control_endpoints_accept_native_clients() {
+        // No Origin header is a native client (curl, the test itself), so the
+        // status endpoint must stay reachable.
+        let app = test_app(test_state(true));
+        let response = app
+            .oneshot(request("GET", "/api/mcp/status", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn stale_mcp_session_is_rejected() {
+        let state = test_state(true);
+        state.mcp.note_session("current-session");
+        state.mcp.clear_sessions();
+        let app = test_app(state);
+
+        let builder = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::AUTHORIZATION, "Bearer evtx_testtoken")
+            .header(mcp::SESSION_HEADER, "stale-session");
+        let response = app
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn upload_label_keeps_only_the_file_name() {
+        assert_eq!(upload_label("C:\\logs\\SECURITY.evtx"), "SECURITY.evtx");
+        assert_eq!(upload_label("../../etc/passwd"), "passwd");
+        assert_eq!(upload_label(""), "upload.evtx");
+        assert_eq!(upload_label(".."), "upload.evtx");
     }
 }

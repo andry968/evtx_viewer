@@ -5,6 +5,7 @@
 //! record's physical location is remembered so the Details tab can re-render
 //! just that record later (no XML side file).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +14,10 @@ use evtx::{EvtxParser, ParserSettings};
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader;
 
-use crate::model::{security_label, Event, Indexes, Interner, Level, SessionData};
+use crate::model::{
+    is_notable, security_label, Event, Indexes, Interner, Level, ParseIssue, SessionData,
+    MAX_PARSE_ISSUES,
+};
 use crate::timeline::build_timeline;
 
 const KEY_FIELDS: [&str; 6] = [
@@ -25,9 +29,40 @@ const KEY_FIELDS: [&str; 6] = [
     "ServiceName",
 ];
 
+/// Everything the parser learned about *failures*, kept separately from the
+/// events so `/status` and `get_parse_health` can explain a damaged file.
+#[derive(Debug, Clone, Default)]
+pub struct ParseStats {
+    pub errors: u64,
+    pub issues: Vec<ParseIssue>,
+    pub chunks_total: u64,
+    pub chunks_failed: u64,
+}
+
+impl ParseStats {
+    /// Counts one problem and keeps the first `MAX_PARSE_ISSUES` of them.
+    fn note(&mut self, chunk: u32, record_id: Option<u64>, kind: &'static str, message: String) {
+        self.errors += 1;
+        if self.issues.len() < MAX_PARSE_ISSUES {
+            self.issues.push(ParseIssue {
+                chunk,
+                record_id,
+                kind,
+                message,
+            });
+        }
+    }
+
+    /// A whole chunk could not be read or parsed.
+    fn chunk_failed(&mut self, chunk: u32, kind: &'static str, message: String) {
+        self.chunks_failed += 1;
+        self.note(chunk, None, kind, message);
+    }
+}
+
 pub struct ParseOutcome {
     pub events: Vec<Event>,
-    pub errors: u64,
+    pub stats: ParseStats,
 }
 
 /// Parses a whole file. `progress` receives (chunks_done, total_chunks, records).
@@ -41,15 +76,18 @@ where
     let total_chunks = chunk_total(path);
     let mut interner = Interner::default();
     let mut events = Vec::new();
-    let mut errors: u64 = 0;
+    let mut stats = ParseStats {
+        chunks_total: total_chunks,
+        ..ParseStats::default()
+    };
     let mut chunks_done: u64 = 0;
     let mut chunk_seq: u32 = 0;
 
     for chunk in parser.chunks() {
         let mut chunk_data = match chunk {
             Ok(c) => c,
-            Err(_) => {
-                errors += 1;
+            Err(e) => {
+                stats.chunk_failed(chunk_seq, "chunk_read", e.to_string());
                 chunks_done += 1;
                 chunk_seq += 1;
                 continue;
@@ -60,8 +98,8 @@ where
 
         let mut parsed_chunk = match chunk_data.parse(Arc::clone(&settings)) {
             Ok(c) => c,
-            Err(_) => {
-                errors += 1;
+            Err(e) => {
+                stats.chunk_failed(chunk_no, "chunk_parse", e.to_string());
                 chunks_done += 1;
                 progress(chunks_done, total_chunks, events.len() as u64);
                 continue;
@@ -71,16 +109,16 @@ where
         for record in parsed_chunk.iter() {
             let record = match record {
                 Ok(r) => r,
-                Err(_) => {
-                    errors += 1;
+                Err(e) => {
+                    stats.note(chunk_no, None, "record", e.to_string());
                     continue;
                 }
             };
             let rec_no = record.event_record_id;
             let xml = match record.into_xml() {
                 Ok(x) => x.data,
-                Err(_) => {
-                    errors += 1;
+                Err(e) => {
+                    stats.note(chunk_no, Some(rec_no), "record_xml", e.to_string());
                     continue;
                 }
             };
@@ -90,7 +128,12 @@ where
                     ev.rec_no = rec_no;
                     events.push(ev);
                 }
-                None => errors += 1,
+                None => stats.note(
+                    chunk_no,
+                    Some(rec_no),
+                    "extract",
+                    "record XML had no Event element".to_string(),
+                ),
             }
         }
 
@@ -98,7 +141,7 @@ where
         progress(chunks_done, total_chunks, events.len() as u64);
     }
 
-    Ok(ParseOutcome { events, errors })
+    Ok(ParseOutcome { events, stats })
 }
 
 fn chunk_total(path: &Path) -> u64 {
@@ -111,11 +154,7 @@ fn chunk_total(path: &Path) -> u64 {
 }
 
 /// Re-renders one record's XML straight from its chunk on disk.
-pub fn render_record(
-    path: &Path,
-    chunk_no: u32,
-    rec_no: u64,
-) -> Result<String, String> {
+pub fn render_record(path: &Path, chunk_no: u32, rec_no: u64) -> Result<String, String> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -137,9 +176,7 @@ pub fn render_record(
 
     let mut chunk_data = evtx::EvtxChunkData::new(buf, false).map_err(|e| format!("{e}"))?;
     let settings = Arc::new(ParserSettings::new());
-    let mut chunk = chunk_data
-        .parse(settings)
-        .map_err(|e| format!("{e}"))?;
+    let mut chunk = chunk_data.parse(settings).map_err(|e| format!("{e}"))?;
 
     for record in chunk.iter() {
         let record = match record {
@@ -157,22 +194,29 @@ pub fn render_record(
 }
 
 /// Moves the parsed events into the session index structures.
-pub fn finalize(events: Vec<Event>, errors: u64, filepath: &Path) -> SessionData {
-    let mut level_counts: Vec<(String, u64)> = Vec::new();
-    let mut source_counts: Vec<(String, u64)> = Vec::new();
-    let mut event_id_counts: Vec<(u32, u64)> = Vec::new();
-    let mut by_record_id = std::collections::HashMap::new();
+pub fn finalize(mut events: Vec<Event>, mut stats: ParseStats, filepath: &Path) -> SessionData {
+    stats.issues.truncate(MAX_PARSE_ISSUES);
+    let mut level_seen: HashMap<String, (u64, usize)> = HashMap::new();
+    let mut source_seen: HashMap<String, (u64, usize)> = HashMap::new();
+    let mut id_seen: HashMap<u32, (u64, usize)> = HashMap::new();
+    let mut by_record_id = HashMap::new();
 
-    for (i, ev) in events.iter().enumerate() {
-        bump(&mut level_counts, ev.level.as_str().to_string());
-        bump(&mut source_counts, ev.source.to_string());
-        bump_u32(&mut event_id_counts, ev.event_id);
+    for (i, ev) in events.iter_mut().enumerate() {
+        build_search_fields(ev);
+        level_seen
+            .entry(ev.level.as_str().to_string())
+            .or_insert((0, i))
+            .0 += 1;
+        source_seen.entry(ev.source.to_string()).or_insert((0, i)).0 += 1;
+        id_seen.entry(ev.event_id).or_insert((0, i)).0 += 1;
         by_record_id.insert(ev.record_id.clone(), i);
     }
 
-    // `sorted(..., key=-count)` is stable: ties keep first-appearance order.
-    source_counts.sort_by(|a, b| b.1.cmp(&a.1));
-    event_id_counts.sort_by(|a, b| b.1.cmp(&a.1));
+    // Levels keep first-appearance order; the top lists sort by count and
+    // break ties by first appearance, exactly like the stable Python sort.
+    let level_counts: Vec<(String, u64)> = tally(level_seen, false);
+    let mut source_counts = tally(source_seen, true);
+    let mut event_id_counts = tally(id_seen, true);
     source_counts.truncate(20);
     event_id_counts.truncate(20);
 
@@ -181,7 +225,10 @@ pub fn finalize(events: Vec<Event>, errors: u64, filepath: &Path) -> SessionData
 
     SessionData {
         events,
-        errors,
+        errors: stats.errors,
+        parse_issues: stats.issues,
+        chunks_total: stats.chunks_total,
+        chunks_failed: stats.chunks_failed,
         level_counts,
         top_sources: source_counts,
         top_event_ids: event_id_counts,
@@ -239,7 +286,10 @@ fn build_indexes(events: &[Event]) -> Indexes {
             .entry(ev.level.as_str())
             .or_default()
             .push(i as u32);
-        event_id_buckets.entry(ev.event_id).or_default().push(i as u32);
+        event_id_buckets
+            .entry(ev.event_id)
+            .or_default()
+            .push(i as u32);
     }
 
     Indexes {
@@ -253,20 +303,65 @@ fn build_indexes(events: &[Event]) -> Indexes {
     }
 }
 
-fn bump(list: &mut Vec<(String, u64)>, key: String) {
-    if let Some(slot) = list.iter_mut().find(|(k, _)| *k == key) {
-        slot.1 += 1;
+/// Turns a counted map into a list, either by first appearance or by count
+/// (ties by first appearance).
+fn tally<T>(seen: HashMap<T, (u64, usize)>, by_count: bool) -> Vec<(T, u64)>
+where
+    T: Eq + std::hash::Hash,
+{
+    let mut items: Vec<(T, (u64, usize))> = seen.into_iter().collect();
+    if by_count {
+        items.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.1 .1.cmp(&b.1 .1)));
     } else {
-        list.push((key, 1));
+        items.sort_by_key(|item| item.1 .1);
     }
+    items
+        .into_iter()
+        .map(|(key, (count, _))| (key, count))
+        .collect()
 }
 
-fn bump_u32(list: &mut Vec<(u32, u64)>, key: u32) {
-    if let Some(slot) = list.iter_mut().find(|(k, _)| *k == key) {
-        slot.1 += 1;
-    } else {
-        list.push((key, 1));
+const IP_KEY_HINTS: [&str; 4] = ["ipaddress", "sourceip", "destinationip", "clientaddress"];
+
+/// Builds the lowercased query fields once per event, so a filter never has to
+/// concatenate or lowercase anything per request.
+fn build_search_fields(ev: &mut Event) {
+    let mut hay = String::with_capacity(ev.message.len() + ev.source.len() + 64);
+    hay.push_str(&ev.message);
+    hay.push(' ');
+    hay.push_str(&ev.event_id.to_string());
+    hay.push(' ');
+    hay.push_str(&ev.source);
+    hay.push(' ');
+    hay.push_str(&ev.computer);
+    hay.push(' ');
+    hay.push_str(&ev.channel);
+
+    // NUL-joined so a needle can never match across two field values.
+    let mut users = String::new();
+    let mut ips = String::new();
+    for (key, value) in ev.data.iter() {
+        hay.push(' ');
+        hay.push_str(value);
+        let lower_key = key.to_ascii_lowercase();
+        let bucket = if lower_key.contains("username") {
+            Some(&mut users)
+        } else if IP_KEY_HINTS.iter().any(|hint| lower_key.contains(hint)) {
+            Some(&mut ips)
+        } else {
+            None
+        };
+        if let Some(bucket) = bucket {
+            if !bucket.is_empty() {
+                bucket.push('\0');
+            }
+            bucket.push_str(&value.to_lowercase());
+        }
     }
+
+    ev.search_hay = hay.to_lowercase().into_boxed_str();
+    ev.user_hay = users.into_boxed_str();
+    ev.ip_hay = ips.into_boxed_str();
 }
 
 // ---------------------------------------------------------------------------
@@ -530,7 +625,7 @@ fn extract(xml: &str, interner: &mut Interner) -> Option<Event> {
         message = trimmed.to_string();
     }
 
-    let notable = security_label(event_id).is_some();
+    let notable = is_notable(event_id);
 
     // Intern the repeated strings; keep EventData values as owned strings.
     let source = interner.intern(&provider);
@@ -555,6 +650,9 @@ fn extract(xml: &str, interner: &mut Interner) -> Option<Event> {
         message,
         data: data.into_boxed_slice(),
         notable,
+        search_hay: Box::default(),
+        user_hay: Box::default(),
+        ip_hay: Box::default(),
         chunk: 0,
         rec_no: 0,
     })
@@ -569,4 +667,3 @@ fn insert_pair(data: &mut Vec<(String, String)>, key: String, value: String) {
         data.push((key, value));
     }
 }
-

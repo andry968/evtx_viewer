@@ -4,32 +4,23 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use rmcp::schemars;
+use schemars::JsonSchema;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 
-pub const SECURITY_EVENTS: [(u32, &str); 15] = [
-    (4624, "Successful Logon"),
-    (4625, "Failed Logon"),
-    (4634, "Logoff"),
-    (4648, "Logon with Explicit Credentials"),
-    (4672, "Special Privileges Assigned"),
-    (4688, "Process Created"),
-    (4698, "Scheduled Task Created"),
-    (4720, "User Account Created"),
-    (4722, "User Account Enabled"),
-    (4724, "Password Reset Attempt"),
-    (4726, "User Account Deleted"),
-    (4732, "Member Added to Security Group"),
-    (4756, "Member Added to Universal Group"),
-    (1102, "Audit Log Cleared"),
-    (7045, "New Service Installed"),
-];
+use crate::catalog;
 
+/// Short catalog title for an event id; `None` when the id is not catalogued.
+///
+/// There is no second, hardcoded list: every label and the `notable` flag come
+/// from `native/data/event_ids.json`.
 pub fn security_label(event_id: u32) -> Option<&'static str> {
-    SECURITY_EVENTS
-        .iter()
-        .find(|(id, _)| *id == event_id)
-        .map(|(_, label)| *label)
+    catalog::Catalog::bundled().label(event_id)
+}
+
+pub fn is_notable(event_id: u32) -> bool {
+    catalog::Catalog::bundled().is_notable(event_id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -106,6 +97,13 @@ pub struct Event {
     pub message: String,
     pub data: Box<[(Arc<str>, String)]>,
     pub notable: bool,
+    /// Lowercased message + ids + data values, built once by `parse::finalize`
+    /// so a free-text query does not rebuild it for every event.
+    pub search_hay: Box<str>,
+    /// Lowercased values of the `*UserName` fields, joined with NUL.
+    pub user_hay: Box<str>,
+    /// Lowercased values of the IP-address fields, joined with NUL.
+    pub ip_hay: Box<str>,
     /// Physical chunk in the .evtx file, used to re-render the raw XML on demand.
     pub chunk: u32,
     /// Record id from the chunk header, used to find the record again.
@@ -121,7 +119,7 @@ impl Event {
     }
 }
 
-#[derive(Default, Serialize, Clone)]
+#[derive(Debug, Default, Serialize, Clone, JsonSchema)]
 pub struct Bucket {
     pub t: i64,
     pub total: u64,
@@ -132,7 +130,7 @@ pub struct Bucket {
     pub verb: u64,
 }
 
-#[derive(Default, Serialize, Clone)]
+#[derive(Debug, Default, Serialize, Clone, JsonSchema)]
 pub struct Timeline {
     pub bucket: i64,
     pub start: i64,
@@ -153,9 +151,29 @@ pub struct Indexes {
     pub event_id_buckets: HashMap<u32, Vec<u32>>,
 }
 
+/// One problem hit while parsing. Capped in `parse::finalize` so a badly
+/// truncated file cannot grow this without bound.
+pub const MAX_PARSE_ISSUES: usize = 200;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ParseIssue {
+    /// Physical chunk number, when the parser got that far.
+    pub chunk: u32,
+    /// Record id, when the record header was readable.
+    pub record_id: Option<u64>,
+    /// Short machine-readable kind: `chunk_read`, `chunk_parse`, `record`,
+    /// `record_xml`, `extract`.
+    pub kind: &'static str,
+    pub message: String,
+}
+
 pub struct SessionData {
     pub events: Vec<Event>,
     pub errors: u64,
+    pub parse_issues: Vec<ParseIssue>,
+    /// Physical chunks the file should contain, and how many failed outright.
+    pub chunks_total: u64,
+    pub chunks_failed: u64,
     pub level_counts: Vec<(String, u64)>,
     pub top_sources: Vec<(String, u64)>,
     pub top_event_ids: Vec<(u32, u64)>,
@@ -170,8 +188,29 @@ impl SessionData {
         self.events.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
     pub fn find_record(&self, record_id: &str) -> Option<&Event> {
         self.by_record_id.get(record_id).map(|&i| &self.events[i])
+    }
+}
+
+/// A block of text that came out of the log, tagged so a consumer cannot mistake
+/// it for part of the tool contract. `untrusted` is always true.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Untrusted<T> {
+    pub value: T,
+    pub untrusted: bool,
+}
+
+impl<T> Untrusted<T> {
+    pub fn from_log(value: T) -> Self {
+        Self {
+            value,
+            untrusted: true,
+        }
     }
 }
 
@@ -301,6 +340,10 @@ pub struct DetailOut<'a> {
     pub data: OrderedMap<'a, Arc<str>, String>,
     pub notable: bool,
     pub raw_xml: String,
+    /// Set when the raw XML could not be re-rendered, instead of silently
+    /// returning an empty string.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_xml_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -308,6 +351,8 @@ pub struct TopEventId {
     pub id: u32,
     pub count: u64,
     pub label: &'static str,
+    pub category: &'static str,
+    pub triage_priority: &'static str,
 }
 
 #[derive(Serialize)]
@@ -329,7 +374,7 @@ pub struct EventsOut<'a> {
     pub events: Vec<RowOut<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct LogonSession {
     pub user: String,
     pub logon_id: String,
@@ -344,7 +389,7 @@ pub struct LogonSession {
     pub record_id: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct LogonReport {
     pub sessions: Vec<LogonSession>,
     pub paired: usize,

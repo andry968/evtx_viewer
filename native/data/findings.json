@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "rules_version": "2026-11",
+  "notes": "Rules are deliberately simple and explainable: they group matching events and report the window and the record ids. They are hints for triage, not a verdict.",
+  "rules": [
+    {
+      "id": "failed_logon_burst",
+      "title": "Failed logon burst",
+      "priority": "high",
+      "event_ids": [4625],
+      "conditions": [{ "field": "IpAddress", "op": "exists_nonempty" }],
+      "group_by": ["TargetUserName", "IpAddress"],
+      "window_seconds": 300,
+      "min_count": 5,
+      "mitre": ["T1110"],
+      "rationale": "Several failed logons for the same account from the same address inside one window is a spray or brute force, not a user fat-fingering a password."
+    },
+    {
+      "id": "kerberos_preauth_burst",
+      "title": "Kerberos pre-authentication failures",
+      "priority": "high",
+      "event_ids": [4771],
+      "conditions": [{ "field": "IpAddress", "op": "exists_nonempty" }],
+      "group_by": ["TargetUserName", "IpAddress"],
+      "window_seconds": 300,
+      "min_count": 5,
+      "mitre": ["T1110"],
+      "rationale": "Kerberos pre-authentication failures clustered per account and source show a password guess against the domain."
+    },
+    {
+      "id": "account_lockout",
+      "title": "Account locked out",
+      "priority": "high",
+      "event_ids": [4740],
+      "conditions": [],
+      "group_by": ["TargetUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1110", "T1531"],
+      "rationale": "A lockout is the visible end of repeated failures; CallerComputerName says where they came from."
+    },
+    {
+      "id": "audit_log_cleared",
+      "title": "Audit log cleared",
+      "priority": "critical",
+      "event_ids": [1102, 104],
+      "conditions": [],
+      "group_by": [],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1070.001"],
+      "rationale": "Someone cleared an event log. Everything just before this record is the interesting part."
+    },
+    {
+      "id": "audit_policy_changed",
+      "title": "Audit policy changed",
+      "priority": "high",
+      "event_ids": [4719, 4907, 4912],
+      "conditions": [],
+      "group_by": ["SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1562.002"],
+      "rationale": "Reducing auditing before an action is defence evasion; check which subcategory was touched."
+    },
+    {
+      "id": "explicit_credentials",
+      "title": "Logon with explicit credentials",
+      "priority": "medium",
+      "event_ids": [4648],
+      "conditions": [],
+      "group_by": ["SubjectUserName", "TargetServerName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1078", "T1021"],
+      "rationale": "runas and remote-execution tooling leave this record; the value is in what ran afterwards (ProcessName, 4688)."
+    },
+    {
+      "id": "service_installed",
+      "title": "Service installed",
+      "priority": "high",
+      "event_ids": [7045, 4697],
+      "conditions": [],
+      "group_by": ["ServiceName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1543.003"],
+      "rationale": "Service creation is the usual admin-to-SYSTEM move. A binary outside Program Files is the thing to check."
+    },
+    {
+      "id": "scheduled_task_changed",
+      "title": "Scheduled task created or updated",
+      "priority": "high",
+      "event_ids": [4698, 4702],
+      "conditions": [],
+      "group_by": ["TaskName", "SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1053.005"],
+      "rationale": "Task actions are a persistence path; read the action content rather than the name."
+    },
+    {
+      "id": "account_created",
+      "title": "User account created",
+      "priority": "high",
+      "event_ids": [4720],
+      "conditions": [],
+      "group_by": ["TargetUserName", "SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1136.001"],
+      "rationale": "New accounts are persistence. Legit during onboarding, suspicious off-hours or immediately followed by a group change."
+    },
+    {
+      "id": "privileged_group_change",
+      "title": "Privileged group membership changed",
+      "priority": "critical",
+      "event_ids": [4728, 4732, 4756, 4729, 4733],
+      "conditions": [],
+      "group_by": ["TargetUserName", "MemberName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1098", "T1078.002"],
+      "rationale": "Adding an account to Administrators or a domain admin group is privilege escalation until proven otherwise."
+    },
+    {
+      "id": "password_reset",
+      "title": "Account password reset",
+      "priority": "high",
+      "event_ids": [4724],
+      "conditions": [],
+      "group_by": ["TargetUserName", "SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1098", "T1078"],
+      "rationale": "An admin reset followed by a fresh logon is the classic account-takeover pattern."
+    },
+    {
+      "id": "system_time_changed",
+      "title": "System time changed",
+      "priority": "high",
+      "event_ids": [4616],
+      "conditions": [],
+      "group_by": ["SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1099"],
+      "rationale": "Time tampering breaks correlation and invalidates Kerberos tickets; compare the old and new time in the record."
+    }
+  ]
+}

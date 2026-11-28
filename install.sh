@@ -8,6 +8,9 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
+echo "Running tests..."
+cargo test --manifest-path native/Cargo.toml
+
 echo "Building evtx_viewer (release)..."
 cargo build --release --manifest-path native/Cargo.toml
 

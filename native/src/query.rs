@@ -64,40 +64,15 @@ pub fn search_terms(value: Option<&String>) -> Vec<SearchTerm> {
     out
 }
 
-fn data_matches(ev: &Event, needles: &[String], key_hints: &[&str]) -> bool {
-    for (key, value) in ev.data.iter() {
-        let lower_key = key.to_lowercase();
-        if key_hints.iter().any(|hint| lower_key.contains(hint)) {
-            let lower_val = value.to_lowercase();
-            if needles.iter().any(|n| lower_val.contains(n)) {
-                return true;
-            }
-        }
-    }
-    false
+fn any_needle(hay: &str, needles: &[String]) -> bool {
+    needles.iter().any(|needle| hay.contains(needle.as_str()))
 }
 
 fn event_matches(ev: &Event, terms: &[SearchTerm]) -> bool {
-    let mut hay = String::new();
-    hay.push_str(&ev.message);
-    hay.push(' ');
-    hay.push_str(&ev.event_id.to_string());
-    hay.push(' ');
-    hay.push_str(&ev.source);
-    hay.push(' ');
-    hay.push_str(&ev.computer);
-    hay.push(' ');
-    hay.push_str(&ev.channel);
-    for (_, value) in ev.data.iter() {
-        hay.push(' ');
-        hay.push_str(value);
-    }
-    let hay = hay.to_lowercase();
-
     for term in terms {
         let hit = match &term.matcher {
-            Matcher::Regex(re) => re.is_match(&hay),
-            Matcher::Literal(lit) => hay.contains(lit),
+            Matcher::Regex(re) => re.is_match(&ev.search_hay),
+            Matcher::Literal(lit) => ev.search_hay.contains(lit.as_str()),
         };
         if hit == term.negate {
             return false;
@@ -311,16 +286,10 @@ pub fn filter_events(data: &SessionData, params: &HashMap<String, String>) -> Ve
                 continue;
             }
         }
-        if !users.is_empty() && !data_matches(e, &users, &["username"]) {
+        if !users.is_empty() && !any_needle(&e.user_hay, &users) {
             continue;
         }
-        if !ips.is_empty()
-            && !data_matches(
-                e,
-                &ips,
-                &["ipaddress", "sourceip", "destinationip", "clientaddress"],
-            )
-        {
+        if !ips.is_empty() && !any_needle(&e.ip_hay, &ips) {
             continue;
         }
         if notable_only && !e.notable {
@@ -335,9 +304,13 @@ pub fn filter_events(data: &SessionData, params: &HashMap<String, String>) -> Ve
     match sort.key {
         Some("time") => {
             if sort.descending {
-                idxs.sort_by(|&a, &b| time_key(&events[b as usize]).cmp(&time_key(&events[a as usize])));
+                idxs.sort_by(|&a, &b| {
+                    time_key(&events[b as usize]).cmp(&time_key(&events[a as usize]))
+                });
             } else {
-                idxs.sort_by(|&a, &b| time_key(&events[a as usize]).cmp(&time_key(&events[b as usize])));
+                idxs.sort_by(|&a, &b| {
+                    time_key(&events[a as usize]).cmp(&time_key(&events[b as usize]))
+                });
             }
         }
         Some("level") => {

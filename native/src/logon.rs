@@ -83,11 +83,7 @@ pub fn build_logon_sessions(events: &[Event], limit: usize) -> LogonReport {
 
     let open_count: usize = open_logons.values().map(|q| q.len()).sum();
     // `paired.sort(key=start or 0, reverse=True)` is stable.
-    paired.sort_by(|a, b| {
-        b.start
-            .unwrap_or(0)
-            .cmp(&a.start.unwrap_or(0))
-    });
+    paired.sort_by(|a, b| b.start.unwrap_or(0).cmp(&a.start.unwrap_or(0)));
 
     let paired_count = paired.len();
     let truncated = paired_count > limit;
