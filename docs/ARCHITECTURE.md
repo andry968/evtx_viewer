@@ -1,10 +1,11 @@
 # Architecture
 
-One Rust binary serves both the API and a single-file HTML/CSS/JS frontend. There
-is no Python runtime, no venv, no frontend framework and no UI build step.
+One Rust binary serves both the API and a small static HTML/CSS/JS frontend
+(`index.html` plus `src/style.css` and `src/app.js`). There is no Python runtime,
+no venv, no frontend framework and no UI build step.
 
 ```
-Browser (index.html)
+Browser (index.html + src/style.css + src/app.js)
   │
   ├─ POST /upload ─────────────────────► axum streams the file to
   │                                       /tmp/evtx_uploads, starts a parse task
@@ -119,7 +120,10 @@ evtx_viewer/
 │   └── tests/               # integration tests, 3 small .evtx fixtures,
 │                            # an ignored filter benchmark
 ├── docs/                    # MCP.md, QUERY.md, API.md, ARCHITECTURE.md
-├── index.html               # single-file UI
+├── index.html               # UI markup
+├── src/
+│   ├── style.css            # UI styles, served at /style.css
+│   └── app.js               # UI script, served at /app.js
 ├── install.sh               # test, then build the release binary
 ├── run.sh                   # build if needed, then start the server
 └── LICENSE

@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey?style=flat-square&logo=linux)
 
 **Read Windows Event Logs on Linux, in your browser.** No Windows, no Wine, no
-Python, no desktop app — one Rust binary serves the API and a single-file UI.
+Python, no desktop app — one Rust binary serves the API and a small static UI.
 
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.

@@ -9,6 +9,8 @@ default (`PORT` and `HOST` override that).
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Serves `index.html` |
+| `GET` | `/style.css` | UI stylesheet from `src/style.css` |
+| `GET` | `/app.js` | UI script from `src/app.js` |
 | `POST` | `/upload` | Multipart upload, field `file`; returns `session_id` |
 | `GET` | `/status/<session_id>` | Progress, phase, counts, parse issues |
 | `GET` | `/summary/<session_id>` | Totals, level counts, top sources, top event IDs, timeline |

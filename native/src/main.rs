@@ -124,14 +124,29 @@ fn run_parse(session: Arc<Session>) {
 // ---------------------------------------------------------------------------
 
 async fn index(State(state): State<AppState>) -> Response {
-    match tokio::fs::read(state.root.join("index.html")).await {
+    serve_root_file(&state, "index.html", "text/html; charset=utf-8").await
+}
+
+/// Reads one file from the application root and returns it as a response.
+async fn serve_root_file(state: &AppState, name: &str, content_type: &str) -> Response {
+    match tokio::fs::read(state.root.join(name)).await {
         Ok(bytes) => Response::builder()
-            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CONTENT_TYPE, content_type)
             .header(header::CACHE_CONTROL, "no-store")
             .body(Body::from(bytes))
             .unwrap(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// Static UI assets live in `src/`. Each route names its file explicitly, so a
+/// request can never reach anything else on disk.
+async fn style_css(State(state): State<AppState>) -> Response {
+    serve_root_file(&state, "src/style.css", "text/css; charset=utf-8").await
+}
+
+async fn app_js(State(state): State<AppState>) -> Response {
+    serve_root_file(&state, "src/app.js", "text/javascript; charset=utf-8").await
 }
 
 async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Response {
@@ -608,6 +623,8 @@ fn build_app(
 ) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/style.css", get(style_css))
+        .route("/app.js", get(app_js))
         .route("/upload", post(upload))
         .route("/status/{id}", get(status))
         .route("/summary/{id}", get(summary))
@@ -946,5 +963,49 @@ mod tests {
         assert_eq!(upload_label("../../etc/passwd"), "passwd");
         assert_eq!(upload_label(""), "upload.evtx");
         assert_eq!(upload_label(".."), "upload.evtx");
+    }
+
+    /// The UI is split into `index.html`, `src/style.css` and `src/app.js`;
+    /// these routes are what the browser fetches, so they must keep working.
+    #[tokio::test]
+    async fn ui_assets_are_served_with_the_right_type() {
+        let mut state = test_state(false);
+        // `cargo test` runs from `native/`; the UI lives one level up.
+        state.root = Arc::new(PathBuf::from(".."));
+        let app = test_app(state);
+
+        for (uri, content_type) in [
+            ("/", "text/html"),
+            ("/style.css", "text/css"),
+            ("/app.js", "text/javascript"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request("GET", uri, None, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let got = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            assert!(got.starts_with(content_type), "{uri} served {got:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_asset_is_404() {
+        let mut state = test_state(false);
+        state.root = Arc::new(PathBuf::from(".."));
+        let app = test_app(state);
+        for uri in ["/secrets.txt", "/src/app.js", "/index.html"] {
+            let response = app
+                .clone()
+                .oneshot(request("GET", uri, None, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 }
