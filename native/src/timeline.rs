@@ -12,7 +12,7 @@ pub fn build_timeline(events: &[Event]) -> Timeline {
 }
 
 /// Same histogram, but over an arbitrary (repeatable) event iterator — used by
-/// the MCP `get_timeline` tool when it narrows to a time range.
+/// `get_summary` when it narrows the timeline to a time range.
 pub fn build_timeline_for<'a, I>(events: I) -> Timeline
 where
     I: IntoIterator<Item = &'a Event> + Clone,

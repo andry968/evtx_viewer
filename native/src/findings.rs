@@ -28,7 +28,7 @@ pub const MAX_WINDOW_SECONDS: i64 = 86_400;
 pub const MIN_BURST_COUNT: usize = 2;
 
 /// Per-call overrides for the windowed rules. `find_findings` exposes them so
-/// the old `failed_logon_bursts` query is answerable by the one evaluator here,
+/// a burst query with a custom window is answerable by the one evaluator here,
 /// instead of a second burst implementation that could drift.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Overrides {

@@ -42,7 +42,7 @@ use crate::model::{Event, LogonReport, Session, SessionData, Status, Timeline, U
 use crate::sanitize;
 use crate::{logon, parse, query, timeline};
 
-pub const TOOL_COUNT: usize = 14;
+pub const TOOL_COUNT: usize = 9;
 pub const PROMPT_COUNT: usize = 3;
 pub const MAX_PER_PAGE: usize = 200;
 pub const MAX_ACROSS_ROWS: usize = 200;
@@ -418,14 +418,9 @@ pub struct EventDetail {
     pub raw_xml_error: Option<String>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct TimelineData {
-    pub timeline: Timeline,
-}
-
 /// `get_logons` answers in one of two shapes: the session-wide 4624/4634 pairs,
-/// or one account's timeline. The payload matches the old tools exactly so an
-/// existing client sees the same JSON.
+/// or one account's timeline. Both are untagged so the client sees the payload
+/// directly, not a wrapper.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LogonsData {
@@ -445,12 +440,6 @@ pub struct CatalogLookupData {
 // ---------------------------------------------------------------------------
 // Tool argument shapes
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SessionIdArgs {
-    /// Session id returned by `list_sessions` (or the upload response).
-    pub session_id: String,
-}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SummaryArgs {
@@ -534,28 +523,12 @@ pub struct AcrossArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct LogonArgs {
-    pub session_id: String,
-    /// Maximum rows, default 100, capped at 200.
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetLogonsArgs {
     pub session_id: String,
     /// Account name; omit for the session-wide 4624/4634 pairs.
     pub user: Option<String>,
     /// Maximum rows, default 100, capped at 200.
     pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct TimelineArgs {
-    pub session_id: String,
-    /// Optional inclusive lower bound, epoch seconds.
-    pub from: Option<i64>,
-    /// Optional inclusive upper bound, epoch seconds.
-    pub to: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -593,24 +566,6 @@ pub struct NeighborArgs {
     pub after: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct BurstArgs {
-    pub session_id: String,
-    /// Window in seconds, default 300, capped at 86 400.
-    pub window_seconds: Option<i64>,
-    /// Minimum failures in the window, default 5, minimum 2.
-    pub min_count: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct UserLogonArgs {
-    pub session_id: String,
-    /// Account name; matched case-insensitively as a substring.
-    pub user: String,
-    /// Maximum entries, default 100, capped at 200.
-    pub limit: Option<usize>,
-}
-
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FindingsData {
     pub rules_version: String,
@@ -619,28 +574,6 @@ pub struct FindingsData {
     pub findings: Vec<Finding>,
     /// The bundled rules are hints, not a detection product.
     pub rules_are_complete: bool,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct BurstsData {
-    pub window_seconds: i64,
-    pub min_count: usize,
-    pub groups: Vec<BurstGroup>,
-}
-
-/// Payload shape of the deprecated `failed_logon_bursts` tool. It is derived
-/// from the `failed_logon_burst` finding, so there is only one evaluator.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct BurstGroup {
-    pub user: String,
-    pub ip: String,
-    pub count: usize,
-    pub first_ts: Option<i64>,
-    pub last_ts: Option<i64>,
-    pub first_time: String,
-    pub last_time: String,
-    pub record_ids: Vec<String>,
-    pub evidence_truncated: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -952,55 +885,6 @@ impl EvtxMcp {
     }
 
     #[tool(
-        description = "[deprecated — use get_logons without `user`] 4624 logon / 4634 logoff pairs for one session: user, logon id, logon type, computer, ip, times, duration, plus paired and still-open counts.",
-        annotations(read_only_hint = true)
-    )]
-    async fn get_logon_sessions(
-        &self,
-        Parameters(args): Parameters<LogonArgs>,
-    ) -> Result<Json<Envelope<LogonReport>>, ErrorData> {
-        let started = Instant::now();
-        let data = session_data(&self.sessions, &args.session_id)?;
-        let limit = args.limit.unwrap_or(100).clamp(1, MAX_LOGON_SESSIONS);
-        let report = logon_sessions_payload(&data, limit);
-        let paired = report.paired;
-        let truncated = report.truncated;
-        let returned = report.sessions.len();
-        Ok(envelope(
-            Some(&args.session_id),
-            paired,
-            returned,
-            truncated,
-            started,
-            report,
-        ))
-    }
-
-    #[tool(
-        description = "[deprecated — use get_summary with `from`/`to`] Event-volume histogram for one session. Without from/to it returns the pre-computed timeline; with a range it is recomputed from the events inside that range.",
-        annotations(read_only_hint = true)
-    )]
-    async fn get_timeline(
-        &self,
-        Parameters(args): Parameters<TimelineArgs>,
-    ) -> Result<Json<Envelope<TimelineData>>, ErrorData> {
-        let started = Instant::now();
-        let data = session_data(&self.sessions, &args.session_id)?;
-        let histogram = timeline_for(&data, args.from, args.to);
-        let buckets = histogram.buckets.len();
-        Ok(envelope(
-            Some(&args.session_id),
-            data.len(),
-            buckets,
-            false,
-            started,
-            TimelineData {
-                timeline: histogram,
-            },
-        ))
-    }
-
-    #[tool(
         description = "Look up Windows event ids in the bundled catalog: title, category, baseline level, triage priority, key fields, ATT&CK techniques and analyst notes. At most 50 ids per call. Unknown ids are listed in unknown_ids — the catalog is a priority subset, not a complete Windows list.",
         annotations(read_only_hint = true)
     )]
@@ -1150,91 +1034,6 @@ impl EvtxMcp {
             truncated,
             started,
             found,
-        ))
-    }
-
-    #[tool(
-        description = "[deprecated — use find_findings with rule_ids: [\"failed_logon_burst\"] plus window_seconds/min_count] Failed logons (4625) grouped by account and source address, keeping only groups whose densest window reaches min_count. Each group reports the exact window, the count and the record ids. At most 100 groups.",
-        annotations(read_only_hint = true)
-    )]
-    async fn failed_logon_bursts(
-        &self,
-        Parameters(args): Parameters<BurstArgs>,
-    ) -> Result<Json<Envelope<BurstsData>>, ErrorData> {
-        let started = Instant::now();
-        let data = session_data(&self.sessions, &args.session_id)?;
-        let window = args
-            .window_seconds
-            .unwrap_or(300)
-            .clamp(1, findings::MAX_WINDOW_SECONDS);
-        let min_count = args.min_count.unwrap_or(5).max(findings::MIN_BURST_COUNT);
-        let groups = bursts_payload(&data.events, window, min_count);
-        let returned = groups.len();
-        let out = BurstsData {
-            window_seconds: window,
-            min_count,
-            groups,
-        };
-        Ok(envelope(
-            Some(&args.session_id),
-            returned,
-            returned,
-            returned >= findings::MAX_FINDINGS,
-            started,
-            out,
-        ))
-    }
-
-    #[tool(
-        description = "[deprecated — use get_logons with `user`] One account's logon (4624) and logoff (4634) timeline, paired by logon id: closed, still open, matched and unmatched logoffs, with record ids and durations. Newest first, at most 200 entries.",
-        annotations(read_only_hint = true)
-    )]
-    async fn logons_for_user(
-        &self,
-        Parameters(args): Parameters<UserLogonArgs>,
-    ) -> Result<Json<Envelope<UserLogons>>, ErrorData> {
-        let started = Instant::now();
-        if args.user.trim().is_empty() {
-            return Err(ErrorData::invalid_params("user must not be empty", None));
-        }
-        let data = session_data(&self.sessions, &args.session_id)?;
-        let limit = args
-            .limit
-            .unwrap_or(100)
-            .clamp(1, investigate::MAX_USER_LOGONS);
-        let out = user_logons_payload(&data, &args.user, limit);
-        let returned = out.entries.len();
-        let truncated = out.truncated;
-        Ok(envelope(
-            Some(&args.session_id),
-            returned,
-            returned,
-            truncated,
-            started,
-            out,
-        ))
-    }
-
-    #[tool(
-        description = "[deprecated — use get_summary with include_health: true] How cleanly one session parsed: total errors, chunks expected versus failed, parsed event count, and up to 200 sampled parse issues with chunk, record id, kind and message.",
-        annotations(read_only_hint = true)
-    )]
-    async fn get_parse_health(
-        &self,
-        Parameters(args): Parameters<SessionIdArgs>,
-    ) -> Result<Json<Envelope<ParseHealthData>>, ErrorData> {
-        let started = Instant::now();
-        let session = session(&self.sessions, &args.session_id)?;
-        let data = session_data(&self.sessions, &args.session_id)?;
-        let out = parse_health_of(&session.label, &data);
-        let kept = out.issues.len();
-        Ok(envelope(
-            Some(&args.session_id),
-            data.len(),
-            kept,
-            false,
-            started,
-            out,
         ))
     }
 }
@@ -1852,58 +1651,20 @@ fn clean_logon_report(report: &mut LogonReport) {
     }
 }
 
-/// Session-wide logon pairs, shared by `get_logons` and its deprecated alias.
+/// Session-wide logon pairs, the `get_logons` branch without `user`.
 fn logon_sessions_payload(data: &SessionData, limit: usize) -> LogonReport {
     let mut report = logon::build_logon_sessions(&data.events, limit);
     clean_logon_report(&mut report);
     report
 }
 
-/// One account's logon timeline, shared by `get_logons` and its alias.
+/// One account's logon timeline, the `get_logons` branch with `user`.
 fn user_logons_payload(data: &SessionData, user: &str, limit: usize) -> UserLogons {
     investigate::logons_for_user(&data.events, user, limit)
 }
 
-/// The deprecated `failed_logon_bursts` shape, translated from the single
-/// `failed_logon_burst` finding so the two tools cannot drift apart.
-fn bursts_payload(events: &[Event], window_seconds: i64, min_count: usize) -> Vec<BurstGroup> {
-    let rules = vec!["failed_logon_burst".to_string()];
-    findings::evaluate_with(
-        events,
-        Some(&rules),
-        None,
-        findings::Overrides {
-            window_seconds: Some(window_seconds),
-            min_count: Some(min_count),
-        },
-    )
-    .into_iter()
-    .map(|finding| {
-        let field = |name: &str| {
-            finding
-                .group
-                .iter()
-                .find(|(key, _)| key.as_str() == name)
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default()
-        };
-        BurstGroup {
-            user: field("TargetUserName"),
-            ip: field("IpAddress"),
-            count: finding.count,
-            first_ts: finding.first_ts,
-            last_ts: finding.last_ts,
-            first_time: finding.first_time,
-            last_time: finding.last_time,
-            record_ids: finding.evidence,
-            evidence_truncated: finding.evidence_truncated,
-        }
-    })
-    .collect()
-}
-
-/// Parse-health payload shared by `get_parse_health`; the file label is a
-/// user-supplied file name and is treated as text, not as a trusted title.
+/// Parse-health payload shared by `get_summary include_health`; the file label
+/// is a user-supplied file name and is treated as text, not as a trusted title.
 fn parse_health_of(file_label: &str, data: &SessionData) -> ParseHealthData {
     let issues: Vec<IssueRow> = data
         .parse_issues
@@ -1928,7 +1689,6 @@ fn parse_health_of(file_label: &str, data: &SessionData) -> ParseHealthData {
 }
 
 /// The timeline for a session, recomputed for a range when one is given.
-/// Shared by `get_summary` and the deprecated `get_timeline` tool.
 fn timeline_for(data: &SessionData, from: Option<i64>, to: Option<i64>) -> Timeline {
     if from.is_none() && to.is_none() {
         return data.timeline.clone();
@@ -2288,7 +2048,7 @@ mod tests {
 
     #[test]
     fn tool_and_prompt_counts_match_the_documented_surface() {
-        assert_eq!(TOOL_COUNT, 14);
+        assert_eq!(TOOL_COUNT, 9);
         assert_eq!(PROMPT_COUNT, 3);
     }
 
@@ -2365,21 +2125,34 @@ mod tests {
         }
     }
 
+    /// The burst query: `find_findings` with the rule id plus the window
+    /// overrides.
+    fn burst_findings(events: &[Event], window_seconds: i64, min_count: usize) -> Vec<Finding> {
+        let rules = vec!["failed_logon_burst".to_string()];
+        findings::evaluate_with(
+            events,
+            Some(&rules),
+            None,
+            findings::Overrides {
+                window_seconds: Some(window_seconds),
+                min_count: Some(min_count),
+            },
+        )
+    }
+
     #[test]
-    fn deprecated_aliases_match_the_merged_tools() {
+    fn merged_tools_cover_every_answer_of_the_aliases_that_were_removed() {
         let data = poisoned_session();
 
-        // get_logons without a user is the same payload as get_logon_sessions.
-        let mut pairs = logon_sessions_payload(&data, 10);
+        // get_logons without a user: the session-wide 4624/4634 pairs.
+        let pairs = logon_sessions_payload(&data, 10);
         assert_eq!(pairs.paired, 1);
         assert_eq!(pairs.open, 0);
         assert_eq!(pairs.sessions.len(), 1);
         assert_eq!(pairs.sessions[0].user, "alice");
         assert_eq!(pairs.sessions[0].duration, 300);
-        // Same shape either way: the alias returns exactly this struct.
-        pairs.truncated = false;
 
-        // get_logons with a user is the same payload as logons_for_user.
+        // get_logons with a user: that account's timeline.
         let user = user_logons_payload(&data, "ali", 10);
         assert_eq!(user.paired, 1);
         assert_eq!(user.entries.len(), 2);
@@ -2388,8 +2161,8 @@ mod tests {
         assert_eq!(user.entries[1].status, "closed");
         assert_eq!(user.entries[1].duration_seconds, Some(300));
 
-        // failed_logon_bursts is a translation of the one finding evaluator.
-        let bursts = bursts_payload(&data.events, 300, 2);
+        // find_findings: the burst query.
+        let bursts = burst_findings(&data.events, 300, 2);
         assert!(bursts.is_empty(), "two logon records are not a 4625 burst");
 
         let mut events: Vec<Event> = (0..5)
@@ -2403,20 +2176,26 @@ mod tests {
             })
             .collect();
         events.push(poisoned_event("99", 4624, 1_700_000_005, &[]));
-        let bursts = bursts_payload(&events, 300, 5);
+        let bursts = burst_findings(&events, 300, 5);
         assert_eq!(bursts.len(), 1);
         assert_eq!(
             bursts[0].count, 5,
             "4624 must not join a failed-logon burst"
         );
-        assert_eq!(bursts[0].user, "alice");
-        assert_eq!(bursts[0].ip, "10.0.0.9");
-        assert_eq!(bursts[0].record_ids.len(), 5);
-        assert_clean_json("burst alias", &bursts);
+        assert_eq!(
+            bursts[0]
+                .group
+                .iter()
+                .find(|(key, _)| key == "TargetUserName")
+                .map(|(_, value)| value.as_str()),
+            Some("alice")
+        );
+        assert_eq!(bursts[0].evidence.len(), 5);
+        assert_clean_json("burst finding", &bursts);
     }
 
     #[test]
-    fn summary_health_and_timeline_are_the_deprecated_payloads() {
+    fn summary_health_and_timeline_come_from_the_same_payload() {
         let data = poisoned_session();
         let session = Session::new(
             std::path::PathBuf::from("/tmp/evil.evtx"),
@@ -2464,7 +2243,7 @@ mod tests {
         assert_clean_json("summary", &summary_of(&data));
         assert_clean_json("parse health", &parse_health_of(&session.label, &data));
         assert_clean_json("findings", &findings::evaluate(&data.events, None, None));
-        assert_clean_json("bursts", &bursts_payload(&data.events, 300, 2));
+        assert_clean_json("bursts", &burst_findings(&data.events, 300, 2));
         assert_clean_json(
             "neighbors",
             &investigate::neighbors(&data, "2", 60, 5, 5).expect("anchor exists"),

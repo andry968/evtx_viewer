@@ -30,7 +30,8 @@ const KEY_FIELDS: [&str; 6] = [
 ];
 
 /// Everything the parser learned about *failures*, kept separately from the
-/// events so `/status` and `get_parse_health` can explain a damaged file.
+/// events so `/status` and `get_summary include_health` can explain a damaged
+/// file.
 #[derive(Debug, Clone, Default)]
 pub struct ParseStats {
     pub errors: u64,

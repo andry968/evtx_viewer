@@ -44,10 +44,10 @@ The token is never written to stdout or stderr.
 
 ## Tools
 
-All 14 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
-`get_logons` supersedes the two old logon tools, and `get_summary` now covers
-timeline ranges and parse health; the old names remain as deprecated aliases for
-one release so existing clients keep working.
+All 9 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
+`get_logons` covers both the session-wide logon pairs and one account's
+timeline, and `get_summary` covers timeline ranges and parse health, so each
+question has one tool.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -57,14 +57,9 @@ one release so existing clients keep working.
 | `search_across_sessions` | `session_ids` + filters, `per_session_limit` | One filter set over several sessions. Rows carry `session_id`; `per_session` reports matches vs rows returned per session. 200 rows total, 50 per session by default. No paging or sort |
 | `get_event` | `session_id`, `record_id`, `include_xml` | One record: normalized fields, `data`, catalog reference, optional `raw_xml` (max 20 000 chars) |
 | `get_logons` | `session_id`, `user?`, `limit` | Without `user`: 4624/4634 pairs with paired/open counts. With `user`: that account's timeline paired by logon id — `closed`, `still_open`, `matched`, `unmatched`; newest first, max 200 |
-| `get_logon_sessions` *(deprecated)* | `session_id`, `limit` | Same payload as `get_logons` without `user` (max 200) |
-| `get_timeline` *(deprecated)* | `session_id`, `from`, `to` | Same timeline as `get_summary` with `from`/`to` |
 | `lookup_event_ids` | `ids` (max 50), `channel` | Catalog entries; unknown ids come back in `unknown_ids` |
 | `find_findings` | `session_id`, `rule_ids`, `min_priority`, `window_seconds`, `min_count` | Rule hits, highest priority first, max 100. `window_seconds` / `min_count` override the bundled window for windowed rules |
 | `neighbors` | `session_id`, `record_id`, `window_seconds`, `before`, `after` | Events around one record, chronological, with `distance_seconds`; 40 events total |
-| `failed_logon_bursts` *(deprecated)* | `session_id`, `window_seconds`, `min_count` | Same `failed_logon_burst` finding as `find_findings` with `rule_ids: ["failed_logon_burst"]`; max 100 groups |
-| `logons_for_user` *(deprecated)* | `session_id`, `user`, `limit` | Same payload as `get_logons` with `user` (max 200) |
-| `get_parse_health` *(deprecated)* | `session_id` | Same payload as `get_summary` with `include_health: true` |
 
 Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
 (accepts a number, a string, or an array), `source`, `computer`, `channel`,
@@ -77,9 +72,9 @@ Every response is capped so one call cannot flood a context window: 200 rows per
 page, 200 across sessions (50 per session), 500 sessions listed, 2 000 characters
 per message row (a single event detail returns the full message), 20 000
 characters of XML, 200 logon rows, 50 catalog ids, 100
-findings, 40 neighbours, 100 burst groups, 200 user-logon entries, 200 parse
-issues, ~120 timeline buckets, 120 characters per prompt argument. `truncated`
-marks a cut and `total` stays the full count.
+findings, 40 neighbours, 200 parse issues, ~120 timeline buckets, 120
+characters per prompt argument. `truncated` marks a cut and `total` stays the
+full count.
 
 ## Structured output
 
@@ -151,8 +146,8 @@ evaluated by `native/src/findings.rs`. A rule is data, not code:
 - Burst rules report the **densest** window that reaches `min_count`, so `count`
   is the number of events in that window, not in the whole file.
 - `window_seconds` / `min_count` on `find_findings` override the bundled values
-  for windowed rules only (`min_count` is floored at 2), so the old
-  `failed_logon_bursts` query is one evaluator call, not a second implementation.
+  for windowed rules only (`min_count` is floored at 2), so a burst query with a
+  custom window is one evaluator call, not a second implementation.
 - Every finding names its window, group values and up to 20 record ids.
 
 Twelve rules ship today: failed-logon and Kerberos pre-auth bursts, account

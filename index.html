@@ -1897,9 +1897,12 @@
             <li><code>list_sessions</code> — loaded logs, newest first</li>
             <li><code>get_summary</code> — totals, levels, timeline, parse health</li>
             <li><code>search_events</code> — filters, search, sort, paging</li>
+            <li><code>search_across_sessions</code> — one filter set, several logs</li>
             <li><code>get_event</code> — one event, optional raw XML</li>
             <li><code>get_logons</code> — session pairs or one user's timeline</li>
+            <li><code>lookup_event_ids</code> — event-ID catalog</li>
             <li><code>find_findings</code> — bundled rules, optional window override</li>
+            <li><code>neighbors</code> — what happened around one record</li>
           </ul>
           <div class="mcp-section-title">Connect an agent</div>
           <div class="mcp-tabs">
@@ -3843,7 +3846,7 @@
         enabled: false,
         url: "",
         token_masked: "",
-        tool_count: 6,
+        tool_count: 9,
         blocked_reason: null,
       };
       let mcpToken = ""; // full token, memory only: set by enable/rotate

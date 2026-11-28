@@ -33,8 +33,7 @@ crate, one 64 KiB chunk at a time:
   `get_event include_xml` re-read just that chunk and re-render the single record.
 - Parse failures are not swallowed: `ParseStats` counts them per chunk and keeps
   up to 200 `{chunk, record_id, kind, message}` samples, exposed through
-  `/status`, `get_summary include_health` and its deprecated `get_parse_health`
-  alias.
+  `/status` and `get_summary include_health`.
 
 After parsing, `finalize` builds everything the query path needs:
 
