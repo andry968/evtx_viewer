@@ -6,6 +6,7 @@
 use evtx_viewer::{catalog, config, csvout, logon, mcp, model, parse, query};
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -668,11 +669,39 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    println!("evtx_viewer listening on http://{addr}");
+    print_startup_banner(&addr);
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
     }
+}
+
+const BANNER: &str = r#"
+ ███████╗██╗   ██╗████████╗██╗  ██╗   ██╗   ██╗██╗███████╗██╗    ██╗███████╗██████╗
+ ██╔════╝██║   ██║╚══██╔══╝╚██╗██╔╝   ██║   ██║██║██╔════╝██║    ██║██╔════╝██╔══██╗
+ █████╗  ██║   ██║   ██║    ╚███╔╝    ██║   ██║██║█████╗  ██║ █╗ ██║█████╗  ██████╔╝
+ ██╔══╝  ╚██╗ ██╔╝   ██║    ██╔██╗    ╚██╗ ██╔╝██║██╔══╝  ██║███╗██║██╔══╝  ██╔══██╗
+ ███████╗ ╚████╔╝    ██║   ██╔╝ ██╗    ╚████╔╝ ██║███████╗╚███╔███╔╝███████╗██║  ██║
+ ╚══════╝  ╚═══╝     ╚═╝   ╚═╝  ╚═╝     ╚═══╝  ╚═╝╚══════╝ ╚══╝╚══╝ ╚══════╝╚═╝  ╚═╝
+"#;
+
+/// Startup banner: the title, the URL to open, and how to get there.
+/// Colour is only emitted on a terminal so redirected output stays plain text.
+fn print_startup_banner(addr: &str) {
+    let url = format!("http://{addr}");
+    let (green_bold, reset) = if std::io::stdout().is_terminal() {
+        ("\x1b[1;32m", "\x1b[0m")
+    } else {
+        ("", "")
+    };
+    println!("{BANNER}");
+    println!("  {green_bold}Listening on {url}{reset}");
+    println!();
+    println!("  Open your browser, then copy and paste this URL:");
+    println!("    {url}");
+    println!();
+    println!("  Press Ctrl+C to stop the server.");
+    println!();
 }
 
 #[cfg(test)]
