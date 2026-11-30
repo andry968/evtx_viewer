@@ -12,6 +12,8 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
 
+<img width="1920" height="961" alt="Screenshot From 2026-11-28 22-16-48" src="https://github.com/user-attachments/assets/4dc48696-6729-49c8-8209-1c35f79a215a" />
+
 ---
 
 ## Why this exists
