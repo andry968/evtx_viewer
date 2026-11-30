@@ -24,7 +24,7 @@ directly in the browser:
 - **Narrow it** — one search box with structured filters, free text, negation, regex.
 - **Read one record** — normalized fields, EventData, and the original XML.
 - **Get help reading it** — an optional MCP server lets a local agent triage the
-  session with 9 read-only tools, a findings-rule engine, and an event-ID catalog.
+  session with 8 read-only tools, a findings-rule engine, and an event-ID catalog.
 
 Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting.
 
@@ -135,8 +135,9 @@ is only for a leaked token — it invalidates every connected agent.
 }
 ```
 
-An agent gets 9 read-only tools (search, findings, neighbours, logon pairs and
-per-user logons via `get_logons`, timeline and parse health via `get_summary`, …),
+An agent gets 8 read-only tools (current session, search, findings, neighbours,
+logon pairs and per-user logons via `get_logons`, timeline and parse health via
+`get_summary`, …),
 session and catalog resources, and three guided prompts. Everything taken from
 the log is sanitised and marked `untrusted: true`, so it cannot pose as
 instructions.

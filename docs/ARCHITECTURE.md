@@ -163,10 +163,11 @@ parsed fields. Raw XML is still not kept.
   CSRF protection; only `/mcp` is token-gated. `HOST` stays on loopback by
   default. Deciding whether to protect REST when `HOST` is changed is still
   open — see the note in `PLAN.md`.
-- **In-memory sessions.** Parsed events are lost on restart, and there is no
-  delete-session endpoint yet, so uploads stay in RAM until the process exits.
-- **Uploads are not cleaned up automatically.** Files live in `/tmp/evtx_uploads`
-  with mode `0600`.
+- **In-memory sessions.** Parsed events are lost on restart. One file is loaded
+  at a time: a new upload drops the previous session and deletes its file.
+- **Upload files are cleaned up on the next upload.** Files live in
+  `/tmp/evtx_uploads` with mode `0600`; the last one is removed when the process
+  exits but not on shutdown.
 - **No MCP progress notifications** — rmcp 3.12 does not pass the request context
   to tool handlers.
 - **Dark theme only**, and the findings rules are not yet surfaced in the UI.

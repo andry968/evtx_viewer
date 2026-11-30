@@ -1,9 +1,10 @@
 # MCP server
 
-The viewer can expose the sessions you have loaded to a local agent — OpenCode,
+The viewer can expose the session you have loaded to a local agent — OpenCode,
 Claude Code, Claude Desktop, OpenClaw, OpenAI Codex — as a **read-only MCP
-server**. The agent lists sessions, searches them, runs the bundled findings
-rules, and pulls individual records; it never writes to the log or to the app.
+server**. The agent reads the one loaded session, searches it, runs the bundled
+findings rules, and pulls individual records; it never writes to the log or to
+the app.
 
 MCP is **off by default**. Nothing listens on `/mcp` until you turn it on.
 
@@ -44,24 +45,23 @@ The token is never written to stdout or stderr.
 
 ## Tools
 
-All 9 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
+All 8 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
 `get_logons` covers both the session-wide logon pairs and one account's
 timeline, and `get_summary` covers timeline ranges and parse health, so each
 question has one tool.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_sessions` | — | Every loaded session, newest first: id, file label, event count, parse errors, first/last timestamp, status. Capped at 500 rows; `total` and `truncated` say when more exist |
+| `get_current_session` | — | The one loaded .evtx session: id, file label, event count, parse errors, first/last timestamp, status. Call it first — every other log-reading tool needs the `session_id` |
 | `get_summary` | `session_id`, `from`, `to`, `include_health` | Totals, parse issues, level counts, top sources, top event IDs (with catalog titles and triage priority), timeline. `from`/`to` recompute the timeline; `include_health` adds `chunks_total`, `chunks_failed`, `parsed_events` and the issue sample |
 | `search_events` | `session_id` + filters, `page`, `per_page` | Filtered, paged events (default 50, max 200 per page) |
-| `search_across_sessions` | `session_ids` + filters, `per_session_limit` | One filter set over several sessions. Rows carry `session_id`; `per_session` reports matches vs rows returned per session. 200 rows total, 50 per session by default. No paging or sort |
 | `get_event` | `session_id`, `record_id`, `include_xml` | One record: normalized fields, `data`, catalog reference, optional `raw_xml` (max 20 000 chars) |
 | `get_logons` | `session_id`, `user?`, `limit` | Without `user`: 4624/4634 pairs with paired/open counts. With `user`: that account's timeline paired by logon id — `closed`, `still_open`, `matched`, `unmatched`; newest first, max 200 |
 | `lookup_event_ids` | `ids` (max 50), `channel` | Catalog entries; unknown ids come back in `unknown_ids` |
 | `find_findings` | `session_id`, `rule_ids`, `min_priority`, `window_seconds`, `min_count` | Rule hits, highest priority first, max 100. `window_seconds` / `min_count` override the bundled window for windowed rules |
 | `neighbors` | `session_id`, `record_id`, `window_seconds`, `before`, `after` | Events around one record, chronological, with `distance_seconds`; 40 events total |
 
-Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
+Filters on `search_events`: `level`, `event_id`
 (accepts a number, a string, or an array), `source`, `computer`, `channel`,
 `user`, `ip`, `notable`, `search` (with `-negation` and `/regex/`), `from`, `to`
 (epoch seconds). `search_events` also takes `sort` (`time`/`level`) and `dir`.
@@ -69,7 +69,7 @@ Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
 ### Output budgets
 
 Every response is capped so one call cannot flood a context window: 200 rows per
-page, 200 across sessions (50 per session), 500 sessions listed, 2 000 characters
+page, 2 000 characters
 per message row (a single event detail returns the full message), 20 000
 characters of XML, 200 logon rows, 50 catalog ids, 100
 findings, 40 neighbours, 200 parse issues, ~120 timeline buckets, 120
@@ -100,7 +100,7 @@ Rows carry `event_title` from the catalog, `get_event` attaches
 |---|---|
 | `evtx://event-ids` | Catalog index: version, count, categories, sources, and one row per entry |
 | `evtx://event-id/{channel}/{id}` | One catalog entry, e.g. `evtx://event-id/Security/4625`; percent-encode the channel |
-| `evtx://sessions` | Same rows as `list_sessions` (with `total`/`truncated`) |
+| `evtx://current-session` | Same row as `get_current_session` |
 | `evtx://session/{id}/summary` | Same payload as `get_summary` |
 | `evtx://session/{id}/event/{record_id}` | Same payload as `get_event` without XML |
 

@@ -232,7 +232,7 @@ pub struct State {
 
 pub struct Session {
     pub path: PathBuf,
-    /// Original upload file name, shown by `list_sessions` over MCP.
+    /// Original upload file name, shown by `get_current_session` over MCP.
     pub label: String,
     pub created_at: std::time::SystemTime,
     pub state: RwLock<State>,

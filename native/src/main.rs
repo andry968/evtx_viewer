@@ -55,11 +55,12 @@ async fn prepare_upload_dir(dir: &FsPath) -> std::io::Result<()> {
     Ok(())
 }
 
-/// One file at a time: drop the old in-memory sessions and remove every
-/// leftover `.evtx` before accepting a new upload. Sessions live only in RAM,
-/// so a file left in this directory is already orphaned.
+/// One file at a time: drop the old in-memory session and remove every
+/// leftover `.evtx` before accepting a new upload. The MCP transport session
+/// is deliberately kept: an upload is not a credential change, so a connected
+/// agent should not have to re-initialize.
 async fn reset_uploads(state: &AppState, dir: &FsPath) {
-    state.mcp.clear_sessions();
+    state.sessions.write().unwrap().clear();
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
@@ -212,7 +213,7 @@ fn err(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-/// Keeps only the file name of an upload, so `list_sessions` can show it.
+/// Keeps only the file name of an upload, so `get_current_session` can show it.
 fn upload_label(filename: &str) -> String {
     let normalized = filename.replace('\\', "/");
     let base = normalized.rsplit('/').next().unwrap_or("").trim();
@@ -936,7 +937,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn new_upload_drops_old_sessions_and_files() {
+    async fn new_upload_drops_old_data_session_and_files_but_keeps_the_mcp_session() {
         let dir = std::env::temp_dir().join(format!("viewer_reset_test_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let old = dir.join("old.evtx");
@@ -948,9 +949,21 @@ mod tests {
 
         let state = test_state(true);
         state.mcp.note_session("old-session");
+        state.sessions.write().unwrap().insert(
+            "old-data-session".to_string(),
+            Arc::new(Session::new(old.clone(), "old.evtx".to_string())),
+        );
         reset_uploads(&state, &dir).await;
 
-        assert_eq!(state.mcp.session_count(), 0);
+        assert!(
+            state.sessions.read().unwrap().is_empty(),
+            "old parsed session should be dropped"
+        );
+        assert_eq!(
+            state.mcp.session_count(),
+            1,
+            "an upload must not disconnect the agent"
+        );
         assert!(!old.exists(), "old upload should be removed");
         assert!(!orphan.exists(), "orphaned upload should be removed");
         assert!(other.exists(), "unrelated files are not ours to delete");
